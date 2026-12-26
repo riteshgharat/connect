@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import { Camera, ImagePlus, X } from 'lucide-react';
 import { decodeDropInput, type DropPayload } from '../lib/validation';
+import { useWakeLock } from '../lib/useWakeLock';
+import { vibrateQrLock } from '../lib/haptics';
 
 interface QrScannerModalProps {
   open: boolean;
@@ -14,6 +16,7 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const onDecodedRef = useRef(onDecoded);
   onDecodedRef.current = onDecoded;
+  useWakeLock(open);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
   const [decodingImage, setDecodingImage] = useState(false);
@@ -64,6 +67,7 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
                 const parsed = decodeDropInput(code.data);
                 if (parsed) {
                   stopped = true;
+                  vibrateQrLock();
                   onDecodedRef.current(parsed);
                   return;
                 }
@@ -150,9 +154,10 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
       }
       const parsed = decodeDropInput(code.data);
       if (!parsed) {
-        setImageError('QR code is not a valid Connect pass.');
+        setImageError('QR code is not a valid Connect card.');
         return;
       }
+      vibrateQrLock();
       onDecoded(parsed);
     } catch {
       setImageError('Could not read that image. Try another QR screenshot.');
@@ -163,18 +168,18 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end justify-center"
+      className="fixed inset-0 z-50 bg-black/70 flex items-end justify-center animate-ft-backdrop"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
           height: `${sheetVh}dvh`,
-          backgroundColor: 'var(--ft-surface)',
+          backgroundColor: 'var(--ft-sheet-bg)',
           color: 'var(--ft-fg)',
           borderColor: 'var(--ft-line)',
         }}
-        className={`w-full max-w-lg border-t shadow-2xl flex flex-col overflow-hidden transition-[height,border-radius] duration-150 ${
+        className={`liquid-sheet w-full max-w-lg border-t shadow-2xl flex flex-col overflow-hidden transition-[height,border-radius] duration-150 animate-ft-sheet-up ${
           isFullScreen ? 'rounded-none' : 'rounded-t-3xl'
         }`}
       >
@@ -190,14 +195,15 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
           onDoubleClick={() => setSheetVh((v) => (v >= 96 ? 78 : 100))}
           className="pt-2.5 pb-1.5 px-4 flex flex-col items-center gap-2 touch-none cursor-grab active:cursor-grabbing shrink-0"
         >
-          <div className="w-12 h-1.5 rounded-full bg-black/20" />
+          <div style={{ backgroundColor: 'var(--ft-line)' }} className="w-12 h-1.5 rounded-full" />
           <div className="w-full flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <Camera className="w-4 h-4 text-[#1D4ED8]" />
+              <Camera className="w-4 h-4" style={{ color: 'var(--ft-accent)' }} />
               <h2 className="font-display text-2xl leading-none">Scan QR</h2>
             </div>
             <button
               type="button"
+              onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
                 onClose();
@@ -218,10 +224,13 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
             {!cameraError && (
               <div className="absolute inset-5 sm:inset-8 pointer-events-none">
                 <div className="w-full h-full relative rounded-2xl border border-white/20">
-                  <span className="absolute -top-0.5 -left-0.5 w-8 h-8 border-t-4 border-l-4 border-[#60A5FA] rounded-tl-xl" />
-                  <span className="absolute -top-0.5 -right-0.5 w-8 h-8 border-t-4 border-r-4 border-[#60A5FA] rounded-tr-xl" />
-                  <span className="absolute -bottom-0.5 -left-0.5 w-8 h-8 border-b-4 border-l-4 border-[#60A5FA] rounded-bl-xl" />
-                  <span className="absolute -bottom-0.5 -right-0.5 w-8 h-8 border-b-4 border-r-4 border-[#60A5FA] rounded-br-xl" />
+                  {(['-top-0.5 -left-0.5 border-t-4 border-l-4 rounded-tl-xl', '-top-0.5 -right-0.5 border-t-4 border-r-4 rounded-tr-xl', '-bottom-0.5 -left-0.5 border-b-4 border-l-4 rounded-bl-xl', '-bottom-0.5 -right-0.5 border-b-4 border-r-4 rounded-br-xl'] as const).map((cls) => (
+                    <span
+                      key={cls}
+                      style={{ borderColor: 'var(--ft-accent)' }}
+                      className={`absolute w-8 h-8 ${cls}`}
+                    />
+                  ))}
                 </div>
               </div>
             )}
@@ -234,7 +243,10 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
 
           {/* Upload QR Image fallback */}
           <div className="space-y-1.5 shrink-0 pb-[env(safe-area-inset-bottom)]">
-            <label className="w-full h-11 rounded-xl bg-[#1D4ED8] text-white text-sm font-medium flex items-center justify-center gap-2 cursor-pointer hover:bg-[#1E40AF] transition">
+            <label
+              style={{ backgroundColor: 'var(--ft-accent)', color: 'var(--ft-bg)' }}
+              className="w-full h-11 rounded-xl text-sm font-medium flex items-center justify-center gap-2 cursor-pointer hover:brightness-95 transition"
+            >
               <ImagePlus className="w-4 h-4" />
               <span>{decodingImage ? 'Reading QR image...' : 'Upload QR Image'}</span>
               <input

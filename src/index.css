@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @import "./styles/tokens.css";
 
+html {
+  scroll-behavior: smooth;
+}
+
 html,
 body,
 #root {
@@ -22,6 +26,24 @@ select,
 [contenteditable="true"] {
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* Keep every clickable button visibly interactive (Tailwind v4 resets to default arrow). */
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+input[type="button"]:not(:disabled),
+input[type="submit"]:not(:disabled),
+input[type="reset"]:not(:disabled),
+summary {
+  cursor: pointer;
+}
+
+button:disabled,
+[role="button"][aria-disabled="true"],
+input[type="button"]:disabled,
+input[type="submit"]:disabled,
+input[type="reset"]:disabled {
+  cursor: not-allowed;
 }
 
 .font-display {
@@ -127,6 +149,222 @@ select,
   border-top: 1.5px dashed var(--ft-card-border);
 }
 
+/* Liquid Glass (Crystal Lens) — one static crystal-sheet material for every
+   navbar, footer dock, popup/drawer sheet and die-cut ticket half.
+   High-opacity tinted fill, compact fixed top sheen (never tracks the pointer),
+   specular inset rims, prismatic bar edge, and SVG displacement refraction on
+   Chromium (other engines keep the frosted blur + rims). */
+[data-glass='true'] {
+  --lg-sheen: rgba(255, 255, 255, 0.46);
+  --lg-sheen-soft: rgba(255, 255, 255, 0.12);
+  --lg-rim: rgba(255, 255, 255, 0.92);
+  --lg-rim-low: rgba(255, 255, 255, 0.34);
+  --lg-inner-glow: rgba(255, 255, 255, 0.22);
+  --lg-prism-a: rgba(147, 197, 253, 0.62);
+  --lg-prism-b: rgba(216, 180, 254, 0.52);
+  --lg-prism-c: rgba(253, 224, 71, 0.32);
+  /* Landing/Paper fallback; #app provides a palette-matched value inline. */
+  --ft-sheet-bg: color-mix(in srgb, var(--ft-bg) 94%, transparent);
+}
+
+/* Shared crystal sheet recipe: bars, dock, popups and ticket halves all read
+   as the same material — near-opaque tint, compact top-edge sheen, rim light. */
+[data-glass='true'] .glass-chrome,
+[data-glass='true'] .liquid-sheet,
+[data-glass='true'] .ticket-top-cut,
+[data-glass='true'] .ticket-bottom-cut,
+[data-glass='true'] [style*='background-color: var(--ft-sheet-bg);'] {
+  background-color: var(--ft-sheet-bg) !important;
+  background-image:
+    radial-gradient(
+      170px 120px at 78% 0%,
+      var(--lg-sheen),
+      transparent 72%
+    ),
+    linear-gradient(
+      130deg,
+      var(--lg-sheen-soft) 0%,
+      transparent 42%,
+      transparent 70%,
+      var(--lg-sheen-soft) 100%
+    );
+  backdrop-filter: blur(14px) saturate(170%) brightness(1.04);
+  -webkit-backdrop-filter: blur(14px) saturate(170%) brightness(1.04);
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    inset 0 -1px 0 var(--lg-rim-low),
+    inset 0 0 26px var(--lg-inner-glow),
+    0 16px 40px rgba(0, 0, 0, 0.2);
+}
+
+/* Bars sit flush to the viewport edges, so keep their outer shadow tighter. */
+[data-glass='true'] .glass-chrome {
+  background-color: var(--ft-chrome-bg, var(--ft-sheet-bg)) !important;
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    inset 0 -1px 0 var(--lg-rim-low),
+    inset 0 0 26px var(--lg-inner-glow),
+    0 8px 24px rgba(0, 0, 0, 0.16);
+}
+
+/* Dark-backdrop bars: lower-opacity fill and no border/rim lines. */
+[data-glass='true'] .glass-chrome[data-dark='true'] {
+  box-shadow: inset 0 0 26px var(--lg-inner-glow);
+}
+
+[data-glass='true'] .glass-chrome[data-dark='true']::before {
+  display: none;
+}
+
+/* Prismatic 1px rim along navbars/footer bars. */
+[data-glass='true'] .glass-chrome::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    115deg,
+    var(--lg-prism-a) 0%,
+    transparent 28%,
+    transparent 62%,
+    var(--lg-prism-b) 84%,
+    var(--lg-rim) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.8;
+}
+
+/* Only primary lens surfaces get their own backdrop blur — nested pills/labels
+   stay translucent via tokens without stacking extra compositing layers. */
+[data-glass='true'] [style*='background-color: var(--ft-surface);'],
+[data-glass='true'] [style*='background-color: var(--ft-card-bg);'],
+[data-glass='true'] [style*='color-mix(in srgb, var(--ft-surface)'],
+[data-glass='true'] [class*='bg-[var(--ft-surface)]'],
+[data-glass='true'] [class*='bg-[var(--ft-card-bg)]'] {
+  backdrop-filter: blur(14px) saturate(170%) brightness(1.03);
+  -webkit-backdrop-filter: blur(14px) saturate(170%) brightness(1.03);
+  background-image:
+    radial-gradient(
+      170px 120px at 78% 0%,
+      var(--lg-sheen),
+      transparent 72%
+    ),
+    linear-gradient(
+      130deg,
+      var(--lg-sheen-soft) 0%,
+      transparent 36%,
+      transparent 68%,
+      var(--lg-sheen-soft) 100%
+    );
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    inset 0 -1px 0 var(--lg-rim-low),
+    0 12px 32px rgba(0, 0, 0, 0.14);
+}
+
+[data-glass='true'] [style*='background-color: var(--ft-card-bg);'] {
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    inset 0 0 26px var(--lg-inner-glow),
+    0 18px 44px rgba(0, 0, 0, 0.16);
+}
+
+/* Die-cut pass card halves keep their die-cut outline tight (the top half is
+   clipped by the punch-slot mask wrapper, so use rim/inner glow only). */
+[data-glass='true'] .ticket-top-cut:not(.liquid-sheet),
+[data-glass='true'] .ticket-bottom-cut:not(.liquid-sheet) {
+  box-shadow:
+    inset 0 1px 0 var(--lg-rim),
+    inset 0 -1px 0 var(--lg-rim-low),
+    inset 0 0 28px var(--lg-inner-glow);
+}
+
+/* SVG refraction inside backdrop-filter on Chromium — scoped to edge bars
+   (.glass-chrome) to avoid running expensive feTurbulence/feDisplacementMap
+   across stacked cards and sheets on mid-range Android GPUs. */
+@supports (backdrop-filter: url('#liquid-glass-refraction')) {
+  [data-glass='true'] .glass-chrome {
+    backdrop-filter: url('#liquid-glass-refraction') blur(12px) saturate(175%) brightness(1.04);
+    -webkit-backdrop-filter: url('#liquid-glass-refraction') blur(12px) saturate(175%) brightness(1.04);
+  }
+}
+
+/* Reduced transparency: solid surfaces, no refraction/blur/sheen layers. */
+@media (prefers-reduced-transparency: reduce) {
+  [data-glass='true'] {
+    --ft-sheet-bg: var(--ft-bg);
+  }
+
+  #app[data-glass='true'] {
+    --ft-surface: var(--ft-surface-opaque) !important;
+    --ft-card-bg: var(--ft-card-bg-opaque) !important;
+    --ft-sheet-bg: var(--ft-surface-opaque) !important;
+    --ft-surface-raised: var(--ft-card-bg-opaque) !important;
+  }
+
+  [data-glass='true'] .glass-chrome,
+  [data-glass='true'] .liquid-sheet,
+  [data-glass='true'] .ticket-top-cut,
+  [data-glass='true'] .ticket-bottom-cut,
+  [data-glass='true'] [style*='background-color: var(--ft-sheet-bg);'] {
+    background-color: var(--ft-sheet-bg) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-image: none !important;
+    box-shadow: none !important;
+  }
+
+  #app[data-glass='true'] [style*='background-color: var(--ft-surface);'],
+  #app[data-glass='true'] [style*='background-color: var(--ft-card-bg);'],
+  #app[data-glass='true'] [style*='color-mix(in srgb, var(--ft-surface)'],
+  #app[data-glass='true'] [class*='bg-[var(--ft-surface)]'],
+  #app[data-glass='true'] [class*='bg-[var(--ft-card-bg)]'] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background-image: none !important;
+  }
+
+  [data-glass='true'] .glass-chrome::before {
+    display: none;
+  }
+}
+
+/* Glassmorphism off: opaque surfaces, no backdrop blur layers at all. */
+[data-glass='false'] .glass-chrome {
+  background-color: var(--ft-bg) !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none;
+}
+
+[data-glass='false'] .ticket-top-cut,
+[data-glass='false'] .ticket-bottom-cut,
+[data-glass='false'] [class*='backdrop-blur'] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Theme/preset swaps change hundreds of token-driven colors at once. Suppress
+   transitions for that commit so it lands in a single paint instead of a
+   150–300ms cascade re-blurring every frosted-glass layer each frame. */
+[data-switching='true'],
+[data-switching='true'] *,
+[data-switching='true'] *::before,
+[data-switching='true'] *::after {
+  transition: none !important;
+}
+
 @keyframes ft-rise {
   from {
     opacity: 0;
@@ -142,7 +380,37 @@ select,
   animation: ft-rise 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes ft-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-ft-backdrop {
+  animation: ft-backdrop-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ft-sheet-up {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-ft-sheet-up {
+  animation: ft-sheet-up 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   * {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;

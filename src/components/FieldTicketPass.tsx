@@ -1,23 +1,25 @@
 import { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
-import { CalendarDays, Download, Nfc, Pencil, QrCode } from 'lucide-react';
+import { Download, Nfc, Pencil, QrCode } from 'lucide-react';
 import type { ConnectEvent, UserProfile } from '../db/database';
 import { buildDropUrl, encodeDropPayload, generateHandshakeId } from '../lib/validation';
 import { usePendulumPhysics } from '../lib/usePendulumPhysics';
 import { usePwaInstall } from '../lib/usePwaInstall';
+import { useWakeLock } from '../lib/useWakeLock';
+import { vibrateNfcDone } from '../lib/haptics';
 import { TicketButton } from './ui/TicketButton';
 import { LanyardBackHook, LanyardFrontClasp, LanyardRibbon } from './LanyardStrap';
 
 interface FieldTicketPassProps {
   profile: UserProfile;
-  events: ConnectEvent[];
   activeEvent?: ConnectEvent;
   sessionId: string;
   mutualCount: number;
   pendingCount: number;
   enableTilt: boolean;
   showStrap: boolean;
-  onSelectEvent: (eventId: string) => void;
+  strapColor?: string;
+  nfcSupported: boolean;
   onScanQr: () => void;
   onOpenEvents: () => void;
   onEditProfile: () => void;
@@ -25,25 +27,23 @@ interface FieldTicketPassProps {
 
 export function FieldTicketPass({
   profile,
-  events,
   activeEvent,
   sessionId,
-  mutualCount,
-  pendingCount,
   enableTilt,
   showStrap,
-  onSelectEvent,
+  strapColor,
+  nfcSupported,
   onScanQr,
-  onOpenEvents,
   onEditProfile,
 }: FieldTicketPassProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [handshakeId] = useState(() => generateHandshakeId());
-  const { state: physState, assemblyStyle, cardStyle, onPointerMove, onPointerLeave, flick } =
+  const { assemblyRef, cardRef, backHookRef, onPointerMove, onPointerLeave, flick } =
     usePendulumPhysics(enableTilt);
   const { canInstall, promptInstall } = usePwaInstall();
-  const [nfcSupported] = useState(() => typeof window !== 'undefined' && 'NDEFReader' in window);
   const [nfcStatus, setNfcStatus] = useState<string | null>(null);
+
+  useWakeLock(true);
 
   const shareUrl = useMemo(() => {
     const token = encodeDropPayload(
@@ -85,7 +85,8 @@ export function FieldTicketPass({
       const ndef = new window.NDEFReader();
       setNfcStatus('Hold phones together to tap...');
       await ndef.write({ records: [{ recordType: 'url', data: shareUrl }] });
-      setNfcStatus('Pass sent via NFC!');
+      vibrateNfcDone();
+      setNfcStatus('Card sent via NFC!');
       setTimeout(() => setNfcStatus(null), 2500);
     } catch {
       setNfcStatus('NFC unavailable or cancelled — use QR.');
@@ -96,16 +97,21 @@ export function FieldTicketPass({
   return (
     <div className="w-full max-w-[338px] mx-auto px-2 pb-16 relative flex flex-col items-center">
       {/* UNIFIED HINGED ASSEMBLY: Moves STRAP + RIVET + D-RING + SWIVEL + CARD together from y=0 */}
-      <div style={assemblyStyle} className="w-full flex flex-col items-center">
+      <div
+        ref={assemblyRef}
+        style={{ transformOrigin: '50% 0%', willChange: 'transform', backfaceVisibility: 'hidden' }}
+        className="w-full flex flex-col items-center"
+      >
         {/* Upper Woven Ribbon + Rivet + Chrome D-Ring */}
         {showStrap && (
           <div className="relative z-20 mb-0 flex justify-center pointer-events-none">
-            <LanyardRibbon />
+            <LanyardRibbon accentColor={strapColor} />
           </div>
         )}
 
         {/* Suspended ID Card Assembly (pivots around the swivel barrel at y = -32px) */}
         <div
+          ref={cardRef}
           onPointerMove={onPointerMove}
           onPointerLeave={onPointerLeave}
           onClick={(e) => {
@@ -115,17 +121,20 @@ export function FieldTicketPass({
             flick(dir);
           }}
           style={{
-            ...cardStyle,
             transformOrigin: showStrap ? '50% -32px' : '50% 0%',
+            willChange: 'transform',
+            backfaceVisibility: 'hidden',
           }}
-          className={`relative w-full drop-shadow-[0_18px_28px_rgba(0,0,0,0.22)] ${
+          className={`relative w-full touch-pan-y drop-shadow-[0_18px_28px_rgba(0,0,0,0.22)] ${
             showStrap ? 'mt-[28px]' : 'mt-5'
           }`}
         >
           {/* BACK LAYER: Rear arc of chrome hook with 3D side-shift parallax inside the punch slot! */}
           {showStrap && (
             <div className="pointer-events-none absolute -top-[92px] left-1/2 -translate-x-1/2 z-0">
-              <LanyardBackHook shiftX={physState.backHookShiftX} />
+              <div ref={backHookRef} style={{ willChange: 'transform' }}>
+                <LanyardBackHook />
+              </div>
             </div>
           )}
 
@@ -149,7 +158,7 @@ export function FieldTicketPass({
                   type="button"
                   onClick={onEditProfile}
                   aria-label="Edit your profile"
-                  className="p-1.5 rounded-full hover:bg-black/5 transition opacity-70 hover:opacity-100"
+                  className="p-1.5 rounded-full hover:bg-black/5 transition"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                 </button>
@@ -160,7 +169,12 @@ export function FieldTicketPass({
                 <h1 className="font-display text-3xl leading-tight tracking-tight">
                   {profile.name || 'Your Name'}
                 </h1>
-                <p className="text-sm opacity-80">{profile.headline || 'What you build or do'}</p>
+                <p
+                  style={{ color: 'var(--ft-card-fg)' }}
+                  className="text-sm"
+                >
+                  {profile.headline || 'What you build or do'}
+                </p>
                 {profile.portfolioUrl && (
                   <a
                     href={profile.portfolioUrl}
@@ -198,7 +212,10 @@ export function FieldTicketPass({
                   {qrDataUrl ? (
                     <img src={qrDataUrl} alt="Your Field Ticket QR" className="w-40 h-40 block" />
                   ) : (
-                    <div className="w-40 h-40 flex items-center justify-center text-xs text-neutral-400">
+                    <div
+                      style={{ color: 'var(--ft-card-muted)' }}
+                      className="w-40 h-40 flex items-center justify-center text-xs"
+                    >
                       Generating QR...
                     </div>
                   )}
@@ -215,10 +232,7 @@ export function FieldTicketPass({
           />
 
           {/* Perforated Tear Line centered directly between punched-out notches */}
-          <div
-            style={{ backgroundColor: 'var(--ft-card-bg)' }}
-            className="relative z-20 h-0 flex items-center"
-          >
+          <div className="relative z-20 h-0 flex items-center">
             <div className="w-full ticket-perforation" />
           </div>
 
@@ -243,7 +257,7 @@ export function FieldTicketPass({
                   }}
                   className="h-11 rounded-xl border font-medium text-sm flex items-center justify-center gap-1.5 hover:opacity-90 transition"
                 >
-                  <Nfc className="w-4 h-4 text-[#1D4ED8]" />
+                  <Nfc style={{ color: 'var(--ft-card-accent)' }} className="w-4 h-4" />
                   Tap NFC
                 </button>
               )}
@@ -259,47 +273,9 @@ export function FieldTicketPass({
             </div>
 
             {nfcStatus && (
-              <p className="text-center font-mono-tech text-[11px] text-[#1D4ED8]">{nfcStatus}</p>
-            )}
-
-            {/* Event Select Menu */}
-            {events.length > 0 ? (
-              <div className="relative">
-                <CalendarDays className="w-3.5 h-3.5 text-[#1D4ED8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <select
-                  aria-label="Select active event"
-                  value={activeEvent?.id || ''}
-                  onChange={(e) => onSelectEvent(e.target.value)}
-                  style={{
-                    backgroundColor: 'var(--ft-card-pill-bg)',
-                    borderColor: 'var(--ft-card-border)',
-                    color: 'var(--ft-card-fg)',
-                  }}
-                  className="w-full h-9 pl-8 pr-3 rounded-xl border text-xs font-mono-tech outline-none cursor-pointer"
-                >
-                  {events.map((ev) => (
-                    <option key={ev.id} value={ev.id} className="text-[#141413] bg-[#F7F4EE]">
-                      {ev.title} {ev.cardOverride ? '• Custom' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={onOpenEvents}
-                style={{
-                  backgroundColor: 'var(--ft-card-pill-bg)',
-                  borderColor: 'var(--ft-card-border)',
-                  color: 'var(--ft-card-fg)',
-                }}
-                className="w-full h-9 px-3 rounded-xl border flex items-center justify-center gap-1.5 text-xs font-mono-tech hover:opacity-90 transition"
-              >
-                <CalendarDays className="w-3.5 h-3.5 text-[#1D4ED8]" />
-                <span>
-                  Add Event ({mutualCount} mutual{pendingCount > 0 ? ` · ${pendingCount} pending` : ''})
-                </span>
-              </button>
+              <p style={{ color: 'var(--ft-card-accent)' }} className="text-center font-mono-tech text-[11px]">
+                {nfcStatus}
+              </p>
             )}
 
             {canInstall && (
