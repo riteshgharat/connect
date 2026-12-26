@@ -9,6 +9,7 @@ interface PreloaderProps {
 }
 
 export function Preloader({ effect, isDark, onDone }: PreloaderProps) {
+  void isDark;
   const [fading, setFading] = useState(false);
 
   useEffect(() => {
@@ -23,9 +24,13 @@ export function Preloader({ effect, isDark, onDone }: PreloaderProps) {
   return (
     <div
       aria-label="Loading Connect"
+      style={{
+        backgroundColor: 'var(--ft-bg)',
+        color: 'var(--ft-fg)',
+      }}
       className={`fixed inset-0 z-[100] flex items-center justify-center transition-opacity duration-350 ${
-        isDark ? 'bg-[#0B0D10] text-[#F3F5F7]' : 'bg-[#F7F4EE] text-[#141413]'
-      } ${fading ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+        fading ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
     >
       <KineticText text="CONNECT" effect={effect} className="text-xl sm:text-2xl tracking-[0.3em]" />
     </div>

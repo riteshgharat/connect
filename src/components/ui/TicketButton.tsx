@@ -16,16 +16,21 @@ export function TicketButton({
 }: TicketButtonProps) {
   const baseColor =
     variant === 'cobalt'
-      ? 'bg-[#1D4ED8] hover:bg-[#1E40AF] text-[#F7F4EE]'
-      : 'bg-[#141413] hover:bg-[#1D4ED8] text-[#F7F4EE]';
+      ? 'text-[var(--ft-bg)]'
+      : 'bg-[var(--ft-fg)] hover:brightness-95 text-[var(--ft-bg)]';
 
   return (
     <button
       {...props}
-      className={`group relative w-full h-12 rounded-full border border-black/15 shadow-[0_8px_22px_rgba(29,78,216,0.18)] font-medium text-sm flex items-center justify-between px-1.5 pl-5 active:scale-[0.98] transition-all duration-300 disabled:opacity-60 ${baseColor} ${className}`}
+      style={
+        variant === 'cobalt'
+          ? { backgroundColor: 'var(--ft-accent, #1D4ED8)', ...props.style }
+          : props.style
+      }
+      className={`group relative w-full h-12 rounded-full border border-[var(--ft-line)] shadow-[0_8px_22px_rgba(20,20,19,0.16)] font-medium text-sm flex items-center justify-between px-1.5 pl-5 active:scale-[0.98] hover:brightness-95 transition-all duration-300 disabled:opacity-60 ${baseColor} ${className}`}
     >
       <span className="truncate">{children}</span>
-      <span className="w-9 h-9 rounded-full bg-[#F7F4EE] text-[#141413] flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform">
+      <span className="w-9 h-9 rounded-full bg-[var(--ft-bg)] text-[var(--ft-fg)] flex items-center justify-center shrink-0 group-hover:translate-x-0.5 transition-transform">
         {icon ?? <ArrowRight className="w-4 h-4" />}
       </span>
     </button>

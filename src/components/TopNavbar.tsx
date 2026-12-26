@@ -30,10 +30,14 @@ export function TopNavbar({
 }: TopNavbarProps) {
   return (
     <header
-      className={`sticky top-0 z-30 w-full backdrop-blur-md border-b transition-colors ${
-        isDarkBackdrop
-          ? 'bg-[#0B0D10]/75 border-white/12 text-[#F3F5F7]'
-          : 'bg-[#F7F4EE]/85 border-black/10 text-[#141413]'
+      data-dark={isDarkBackdrop ? 'true' : 'false'}
+      style={{
+        backgroundColor: 'color-mix(in srgb, var(--ft-bg) 85%, transparent)',
+        borderColor: isDarkBackdrop ? 'transparent' : 'var(--ft-line)',
+        color: 'var(--ft-fg)',
+      }}
+      className={`glass-chrome sticky top-0 z-30 w-full backdrop-blur-md transition-colors ${
+        isDarkBackdrop ? 'border-0' : 'border-b'
       }`}
     >
       <div className="max-w-md mx-auto h-13 px-3.5 flex items-center justify-between gap-2">
@@ -49,9 +53,7 @@ export function TopNavbar({
                   onClick={onApplyUpdate}
                   aria-label="Download update"
                   title="Download update & reload"
-                  className={`relative p-2 rounded-full transition ${
-                    isDarkBackdrop ? 'hover:bg-white/10' : 'hover:bg-black/5'
-                  }`}
+                  className="relative p-2 rounded-full transition hover:bg-black/5"
                 >
                   <ArrowDownToLine className="w-4.5 h-4.5" />
                   <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E14B32]" />
@@ -62,9 +64,7 @@ export function TopNavbar({
                 type="button"
                 onClick={onOpenNotifications}
                 aria-label="Notifications"
-                className={`relative p-2 rounded-full transition ${
-                  isDarkBackdrop ? 'hover:bg-white/10' : 'hover:bg-black/5'
-                }`}
+                className="relative p-2 rounded-full transition hover:bg-black/5"
               >
                 <Bell className="w-4.5 h-4.5" />
                 {unreadCount > 0 && (
@@ -76,10 +76,8 @@ export function TopNavbar({
                 <button
                   type="button"
                   onClick={onOpenCustomize}
-                  aria-label="Customize pass and backgrounds"
-                  className={`p-2 rounded-full transition ${
-                    isDarkBackdrop ? 'hover:bg-white/10' : 'hover:bg-black/5'
-                  }`}
+                  aria-label="Customize card and backgrounds"
+                  className="p-2 rounded-full transition hover:bg-black/5"
                 >
                   <Palette className="w-4.5 h-4.5" />
                 </button>

@@ -35,6 +35,8 @@ export interface ConnectEvent {
   description?: string;
   tags?: string[];
   cardOverride?: EventCardOverride;
+  canonicalKey?: string;
+  externalIds?: string[];
   startAt: number;
   endAt: number;
   venue: string;
@@ -147,6 +149,23 @@ db.version(2)
     ]);
   });
 
+db.version(3)
+  .stores({
+    profile: 'id',
+    events: 'id, status, startAt, endAt, canonicalKey, *tags, *externalIds',
+    connections: 'id, eventId, handshakeId, handshakeStatus, createdAt, *skills',
+    notifications: 'id, read, createdAt, type',
+    customBackgrounds: 'id, createdAt',
+  })
+  .upgrade((tx) => {
+    return tx
+      .table('events')
+      .toCollection()
+      .modify((ev: ConnectEvent) => {
+        if (!ev.externalIds) ev.externalIds = [];
+      });
+  });
+
 export function computeEventStatus(startAt: number, endAt: number, now = Date.now()): EventStatus {
   if (now < startAt) return 'upcoming';
   if (now <= endAt) return 'live';
@@ -177,7 +196,7 @@ export async function syncEventLifecycles(): Promise<void> {
             id: `notif-start-${ev.id}`,
             type: 'event_start',
             title: `${ev.title} is Live Now`,
-            body: 'Your Field Ticket Pass is ready for QR & Radar sharing.',
+            body: 'Your Connect Card is ready for QR & Radar sharing.',
             eventId: ev.id,
             read: false,
             createdAt: now,
