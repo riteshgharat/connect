@@ -1,0 +1,309 @@
+import { z } from 'zod';
+import LZString from 'lz-string';
+import type { ConnectEvent, Connection, SocialLinks, UserProfile } from '../db/database';
+
+export function sanitizeExternalUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const withProto = /^https?:\/\//i.test(trimmed) || /^mailto:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const parsed = new URL(withProto);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      return parsed.toString();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Returns the public base URL used inside QR/NFC links.
+ * Uses VITE_PUBLIC_URL when set at deploy time; otherwise derives dynamically
+ * from the current hosted origin + pathname (supports subpaths & custom domains).
+ */
+export function getShareBaseUrl(): string {
+  const envUrl =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_PUBLIC_URL
+      ? String(import.meta.env.VITE_PUBLIC_URL).trim()
+      : '';
+  if (envUrl) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined') {
+    const cleanPath = window.location.pathname.replace(/\/index\.html$/i, '').replace(/\/+$/, '');
+    return `${window.location.origin}${cleanPath}`;
+  }
+  return '';
+}
+
+export function buildDropUrl(token: string): string {
+  const base = getShareBaseUrl();
+  return `${base}/#drop=${token}`;
+}
+
+export const DropPayloadSchema = z.object({
+  v: z.literal(1),
+  sid: z.string().min(1).max(64),
+  hs: z.string().max(64).optional(),
+  ack: z.boolean().optional(),
+  n: z.string().min(1).max(80),
+  h: z.string().max(120).default(''),
+  u: z.string().max(200).optional(),
+  s: z
+    .object({
+      gh: z.string().max(60).optional(),
+      x: z.string().max(60).optional(),
+      li: z.string().max(120).optional(),
+      em: z.string().max(120).optional(),
+      wa: z.string().max(40).optional(),
+    })
+    .optional(),
+  t: z.array(z.string().max(32)).max(10).default([]),
+  e: z
+    .object({
+      id: z.string().max(80),
+      title: z.string().max(120),
+      desc: z.string().max(220).optional(),
+      v: z.string().max(100).optional(),
+      tags: z.array(z.string().max(28)).max(6).optional(),
+    })
+    .optional(),
+});
+
+export type DropPayload = z.infer<typeof DropPayloadSchema>;
+
+export function generateHandshakeId(): string {
+  return `hs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export interface DropEventContext {
+  id: string;
+  title: string;
+  desc?: string;
+  v?: string;
+  tags?: string[];
+}
+
+export function encodeDropPayload(
+  profile: UserProfile,
+  sessionId: string,
+  activeEvent?: DropEventContext,
+  handshake?: { hs?: string; ack?: boolean }
+): string {
+  const payload: DropPayload = {
+    v: 1,
+    sid: sessionId.slice(0, 64),
+    hs: handshake?.hs?.slice(0, 64),
+    ack: handshake?.ack || undefined,
+    n: profile.name.slice(0, 80),
+    h: profile.headline.slice(0, 120),
+    u: sanitizeExternalUrl(profile.portfolioUrl),
+    s: {
+      gh: profile.socials.github?.slice(0, 60),
+      x: profile.socials.x?.slice(0, 60),
+      li: profile.socials.linkedin?.slice(0, 120),
+      em: profile.socials.email?.slice(0, 120),
+      wa: profile.socials.whatsapp?.slice(0, 40),
+    },
+    t: profile.interests.slice(0, 10),
+    e: activeEvent
+      ? {
+          id: activeEvent.id.slice(0, 80),
+          title: activeEvent.title.slice(0, 120),
+          desc: activeEvent.desc?.trim() ? activeEvent.desc.trim().slice(0, 220) : undefined,
+          v: activeEvent.v?.trim() ? activeEvent.v.trim().slice(0, 100) : undefined,
+          tags: activeEvent.tags && activeEvent.tags.length > 0 ? activeEvent.tags.slice(0, 6) : undefined,
+        }
+      : undefined,
+  };
+  return LZString.compressToEncodedURIComponent(JSON.stringify(payload));
+}
+
+export function decodeDropInput(rawText: string): DropPayload | null {
+  try {
+    let token = rawText.trim();
+    if (token.includes('#drop=')) {
+      token = token.split('#drop=')[1].split('&')[0];
+    } else if (token.includes('drop=')) {
+      token = new URL(token).searchParams.get('drop') || token;
+    }
+
+    let jsonStr = LZString.decompressFromEncodedURIComponent(token);
+    if (!jsonStr && token.startsWith('{')) {
+      jsonStr = token;
+    }
+    if (!jsonStr) return null;
+
+    const parsed = DropPayloadSchema.safeParse(JSON.parse(jsonStr));
+    if (!parsed.success) return null;
+    return {
+      ...parsed.data,
+      u: sanitizeExternalUrl(parsed.data.u),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function payloadToSocials(s?: DropPayload['s']): SocialLinks {
+  if (!s) return {};
+  return {
+    github: s.gh,
+    x: s.x,
+    linkedin: s.li,
+    email: s.em,
+    whatsapp: s.wa,
+  };
+}
+
+function cleanVCardValue(raw?: string): string {
+  return (raw ?? '').replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function formatSocialUrl(platform: 'github' | 'x' | 'linkedin', raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+    return /^https?:\/\//i.test(trimmed) ? sanitizeExternalUrl(trimmed) : undefined;
+  }
+  const handle = trimmed.replace(/^@+/, '').replace(/^\/+/, '');
+  if (!handle) return undefined;
+  if (platform === 'github') return sanitizeExternalUrl(`https://github.com/${handle}`);
+  if (platform === 'x') return sanitizeExternalUrl(`https://x.com/${handle}`);
+  return sanitizeExternalUrl(`https://linkedin.com/in/${handle}`);
+}
+
+export function maskName(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '••••';
+  return parts
+    .map((p) => (p.length <= 1 ? p : `${p[0]}${'•'.repeat(Math.min(4, p.length - 1))}`))
+    .join(' ');
+}
+
+export function connectionToVCard(c: Connection): string {
+  const portfolio = sanitizeExternalUrl(c.portfolioUrl);
+  const lines = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    `FN:${cleanVCardValue(c.name)}`,
+    `TITLE:${cleanVCardValue(c.headline)}`,
+    portfolio ? `URL:${cleanVCardValue(portfolio)}` : '',
+    c.socials.email ? `EMAIL:${cleanVCardValue(c.socials.email)}` : '',
+    c.socials.whatsapp ? `TEL:${cleanVCardValue(c.socials.whatsapp)}` : '',
+    `NOTE:Met at ${cleanVCardValue(c.eventTitle)}${c.note ? ` — ${cleanVCardValue(c.note)}` : ''}`,
+    'END:VCARD',
+  ].filter(Boolean);
+  return lines.join('\r\n');
+}
+
+const SocialLinksSchema = z.object({
+  github: z.string().max(160).optional(),
+  x: z.string().max(160).optional(),
+  linkedin: z.string().max(200).optional(),
+  email: z.string().max(160).optional(),
+  whatsapp: z.string().max(40).optional(),
+});
+
+const BackupProfileSchema = z.object({
+  id: z.literal('me').default('me'),
+  name: z.string().min(1).max(120),
+  headline: z.string().max(160).default(''),
+  bio: z.string().max(500).default(''),
+  portfolioUrl: z.string().max(300).default(''),
+  avatarDataUrl: z.string().max(500_000).optional(),
+  socials: SocialLinksSchema.default({}),
+  interests: z.array(z.string().max(40)).max(20).default([]),
+  updatedAt: z.number().finite().default(() => Date.now()),
+});
+
+const BackupEventSchema = z.object({
+  id: z.string().min(1).max(120),
+  title: z.string().min(1).max(160),
+  description: z.string().max(1000).optional(),
+  tags: z.array(z.string().max(40)).max(20).optional(),
+  cardOverride: z
+    .object({
+      headline: z.string().max(160).optional(),
+      portfolioUrl: z.string().max(300).optional(),
+      interests: z.array(z.string().max(40)).max(20).optional(),
+      theme: z.enum(['auto', 'paper', 'obsidian']).optional(),
+    })
+    .optional(),
+  startAt: z.number().finite(),
+  endAt: z.number().finite(),
+  venue: z.string().max(200).default('TBD'),
+  host: z.string().max(160).optional(),
+  lumaUrl: z.string().max(300).optional(),
+  coverUrl: z.string().max(300).optional(),
+  status: z.enum(['upcoming', 'live', 'past']).default('live'),
+  isActivePass: z.boolean().default(false),
+  notifyOnStart: z.boolean().default(false),
+});
+
+const BackupConnectionSchema = z.object({
+  id: z.string().min(1).max(120),
+  eventId: z.string().min(1).max(120),
+  eventTitle: z.string().max(160).default('Event'),
+  peerSid: z.string().max(80).optional(),
+  handshakeId: z.string().max(80).optional(),
+  handshakeStatus: z.enum(['pending_theirs', 'pending_mine', 'mutual']).default('mutual'),
+  direction: z.enum(['sent', 'received', 'both']).optional(),
+  name: z.string().min(1).max(120),
+  headline: z.string().max(160).default(''),
+  portfolioUrl: z.string().max(300).optional(),
+  socials: SocialLinksSchema.default({}),
+  skills: z.array(z.string().max(40)).max(20).default([]),
+  note: z.string().max(1000).default(''),
+  shareMode: z.enum(['qr', 'nfc', 'radar', 'manual']).default('qr'),
+  followedUp: z.boolean().default(false),
+  createdAt: z.number().finite(),
+  unlockedAt: z.number().finite().optional(),
+});
+
+export const BackupDumpSchema = z.object({
+  profile: z.array(BackupProfileSchema).max(5).optional(),
+  events: z.array(BackupEventSchema).max(500).optional(),
+  connections: z.array(BackupConnectionSchema).max(5000).optional(),
+});
+
+export interface SanitizedBackupDump {
+  profile?: UserProfile;
+  events?: ConnectEvent[];
+  connections?: Connection[];
+}
+
+export function parseBackupJson(rawText: string): SanitizedBackupDump | null {
+  try {
+    const parsed = BackupDumpSchema.safeParse(JSON.parse(rawText));
+    if (!parsed.success) return null;
+    const rawProfile = parsed.data.profile?.[0];
+    const profile: UserProfile | undefined = rawProfile
+      ? {
+          ...rawProfile,
+          portfolioUrl: sanitizeExternalUrl(rawProfile.portfolioUrl) || '',
+        }
+      : undefined;
+    const events: ConnectEvent[] | undefined = parsed.data.events?.map((ev) => ({
+      ...ev,
+      lumaUrl: sanitizeExternalUrl(ev.lumaUrl),
+      coverUrl: sanitizeExternalUrl(ev.coverUrl),
+      cardOverride: ev.cardOverride
+        ? {
+            ...ev.cardOverride,
+            portfolioUrl: sanitizeExternalUrl(ev.cardOverride.portfolioUrl),
+          }
+        : undefined,
+    }));
+    const connections: Connection[] | undefined = parsed.data.connections?.map((c) => ({
+      ...c,
+      portfolioUrl: sanitizeExternalUrl(c.portfolioUrl),
+    }));
+    return { profile, events, connections };
+  } catch {
+    return null;
+  }
+}

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 2000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <filter id="watercolor" x="-10%" y="-10%" width="120%" height="120%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.018" numOctaves="3" seed="7" result="noise"/>
+      <feDisplacementMap in="SourceGraphic" in2="noise" scale="12" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="paperGrain">
+      <feTurbulence type="fractalNoise" baseFrequency="0.75" numOctaves="2" stitchTiles="stitch"/>
+      <feColorMatrix type="saturate" values="0"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.06"/></feComponentTransfer>
+    </filter>
+    <pattern id="indigoCheck" width="240" height="240" patternUnits="userSpaceOnUse">
+      <rect width="240" height="240" fill="#F2ECE0"/>
+      <g filter="url(#watercolor)">
+        <rect x="6" y="6" width="108" height="108" rx="10" fill="#1C355E" fill-opacity="0.9"/>
+        <rect x="126" y="126" width="108" height="108" rx="10" fill="#233E6B" fill-opacity="0.86"/>
+      </g>
+    </pattern>
+  </defs>
+  <rect width="1200" height="2000" fill="url(#indigoCheck)"/>
+  <rect width="1200" height="2000" filter="url(#paperGrain)"/>
+</svg>

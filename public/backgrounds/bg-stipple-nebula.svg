@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 2000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="nebCyan" cx="70%" cy="68%" r="55%">
+      <stop offset="0%" stop-color="#88D4E6" stop-opacity="0.55"/>
+      <stop offset="45%" stop-color="#2D6F8A" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#111211" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="nebCoral" cx="48%" cy="52%" r="36%">
+      <stop offset="0%" stop-color="#E14B32" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#B84A39" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#111211" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="stipple">
+      <feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="3" stitchTiles="stitch" result="grain"/>
+      <feColorMatrix type="saturate" values="0.35"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.22"/></feComponentTransfer>
+    </filter>
+  </defs>
+  <rect width="1200" height="2000" fill="#121312"/>
+  <rect width="1200" height="2000" fill="url(#nebCyan)"/>
+  <rect width="1200" height="2000" fill="url(#nebCoral)"/>
+  <rect width="1200" height="2000" filter="url(#stipple)"/>
+</svg>

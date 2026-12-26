@@ -1,0 +1,150 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--ft-font-sans);
+  background-color: var(--ft-paper);
+  color: var(--ft-ink);
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: contain;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.font-display {
+  font-family: var(--ft-font-display);
+}
+
+.font-mono-tech {
+  font-family: var(--ft-font-mono);
+}
+
+/* Real die-cut ID ticket notches with matching border edge */
+.ticket-top-cut {
+  position: relative;
+  -webkit-mask-image:
+    radial-gradient(circle 11px at 0 100%, transparent 10.5px, #000 11px),
+    radial-gradient(circle 11px at 100% 100%, transparent 10.5px, #000 11px);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle 11px at 0 100%, transparent 10.5px, #000 11px),
+    radial-gradient(circle 11px at 100% 100%, transparent 10.5px, #000 11px);
+  mask-composite: intersect;
+}
+
+/* Pixel-exact transparent 62×14px pill hole punched at y=18px (never stretches) */
+.ticket-slot-mask {
+  -webkit-mask-image:
+    linear-gradient(#000, #000),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='62' height='14' viewBox='0 0 62 14'%3E%3Crect width='62' height='14' rx='7' fill='%23000'/%3E%3C/svg%3E");
+  -webkit-mask-size: 100% 100%, 62px 14px;
+  -webkit-mask-position: 0 0, center 18px;
+  -webkit-mask-repeat: no-repeat, no-repeat;
+  -webkit-mask-composite: xor;
+  mask-image:
+    linear-gradient(#000, #000),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='62' height='14' viewBox='0 0 62 14'%3E%3Crect width='62' height='14' rx='7' fill='%23000'/%3E%3C/svg%3E");
+  mask-size: 100% 100%, 62px 14px;
+  mask-position: 0 0, center 18px;
+  mask-repeat: no-repeat, no-repeat;
+  mask-composite: exclude;
+}
+
+.ticket-top-cut::before,
+.ticket-top-cut::after {
+  content: "";
+  position: absolute;
+  bottom: -11px;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 1px solid var(--ft-card-border);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.ticket-top-cut::before {
+  left: -11px;
+}
+
+.ticket-top-cut::after {
+  right: -11px;
+}
+
+.ticket-bottom-cut {
+  position: relative;
+  -webkit-mask-image:
+    radial-gradient(circle 11px at 0 0, transparent 10.5px, #000 11px),
+    radial-gradient(circle 11px at 100% 0, transparent 10.5px, #000 11px);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    radial-gradient(circle 11px at 0 0, transparent 10.5px, #000 11px),
+    radial-gradient(circle 11px at 100% 0, transparent 10.5px, #000 11px);
+  mask-composite: intersect;
+}
+
+.ticket-bottom-cut::before,
+.ticket-bottom-cut::after {
+  content: "";
+  position: absolute;
+  top: -11px;
+  width: 22px;
+  height: 22px;
+  border-radius: 9999px;
+  border: 1px solid var(--ft-card-border);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.ticket-bottom-cut::before {
+  left: -11px;
+}
+
+.ticket-bottom-cut::after {
+  right: -11px;
+}
+
+/* Visible dashed tear-line spanning between both die-cut notches */
+.ticket-perforation {
+  position: relative;
+  z-index: 5;
+  height: 0;
+  margin-left: 16px;
+  margin-right: 16px;
+  border-top: 1.5px dashed var(--ft-card-border);
+}
+
+@keyframes ft-rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-ft-rise {
+  animation: ft-rise 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
