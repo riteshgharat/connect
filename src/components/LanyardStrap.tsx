@@ -120,20 +120,35 @@ function ClaspDefs({ p }: { p: string }) {
 }
 
 /** Upper twill-woven lanyard ribbon + silver snap rivet + wide triangular chrome D-ring */
-export function LanyardRibbon({ accentColor = '#1D4ED8' }: { accentColor?: string }) {
+export function LanyardRibbon({
+  accentColor = '#1D4ED8',
+  extendedHeight = 0,
+  label,
+}: {
+  accentColor?: string;
+  extendedHeight?: number;
+  label?: string;
+}) {
+  const totalHeight = 64 + extendedHeight;
+  const strapTop = -extendedHeight;
+  const labelCenterY = -78;
+
   return (
     <div className="relative flex flex-col items-center">
       {/* Hidden anchor bleed tucked under TopNavbar so swinging never exposes a top seam */}
-      <div
-        style={{ backgroundColor: accentColor }}
-        className="w-[38px] h-6 -mt-6 pointer-events-none"
-      />
+      {extendedHeight === 0 && (
+        <div
+          style={{ backgroundColor: accentColor }}
+          className="w-[38px] h-6 -mt-6 pointer-events-none"
+        />
+      )}
       <svg
         width="116"
-        height="64"
-        viewBox="0 0 116 64"
+        height={totalHeight}
+        viewBox={`0 ${strapTop} 116 ${totalHeight}`}
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
+        style={extendedHeight > 0 ? { marginTop: `${-extendedHeight}px` } : undefined}
         className="pointer-events-none select-none block drop-shadow-[0_6px_10px_rgba(0,0,0,0.24)]"
       >
         <ClaspDefs p="ly3-rib" />
@@ -159,13 +174,57 @@ export function LanyardRibbon({ accentColor = '#1D4ED8' }: { accentColor?: strin
           strokeLinecap="round"
         />
         {/* Woven ribbon */}
-        <path d="M39 0H77V34C77 36.2 75.2 38 73 38H43C40.8 38 39 36.2 39 34V0Z" fill={accentColor} />
-        <path d="M39 0H77V34C77 36.2 75.2 38 73 38H43C40.8 38 39 36.2 39 34V0Z" fill="url(#ly3-rib-weave)" />
-        <path d="M39 0H77V34C77 36.2 75.2 38 73 38H43C40.8 38 39 36.2 39 34V0Z" fill="url(#ly3-rib-ribbon-shade)" />
+        <path
+          d={`M39 ${strapTop}H77V34C77 36.2 75.2 38 73 38H43C40.8 38 39 36.2 39 34V${strapTop}Z`}
+          fill={accentColor}
+        />
+        <path
+          d={`M39 ${strapTop}H77V34C77 36.2 75.2 38 73 38H43C40.8 38 39 36.2 39 34V${strapTop}Z`}
+          fill="url(#ly3-rib-weave)"
+        />
+        <path
+          d={`M39 ${strapTop}H77V34C77 36.2 75.2 38 73 38H43C40.8 38 39 36.2 39 34V${strapTop}Z`}
+          fill="url(#ly3-rib-ribbon-shade)"
+        />
         <path d="M39 30H77V34C77 36.2 75.2 38 73 38H43C40.8 38 39 36.2 39 34V30Z" fill="url(#ly3-rib-hem-ao)" />
-        <line x1="42.5" y1="0" x2="42.5" y2="36" stroke="rgba(255,255,255,0.28)" strokeWidth="0.9" strokeDasharray="2.5 2.5" />
-        <line x1="73.5" y1="0" x2="73.5" y2="36" stroke="rgba(255,255,255,0.28)" strokeWidth="0.9" strokeDasharray="2.5 2.5" />
+        <line
+          x1="42.5"
+          y1={strapTop}
+          x2="42.5"
+          y2="36"
+          stroke="rgba(255,255,255,0.28)"
+          strokeWidth="0.9"
+          strokeDasharray="2.5 2.5"
+        />
+        <line
+          x1="73.5"
+          y1={strapTop}
+          x2="73.5"
+          y2="36"
+          stroke="rgba(255,255,255,0.28)"
+          strokeWidth="0.9"
+          strokeDasharray="2.5 2.5"
+        />
         <line x1="39.5" y1="31.5" x2="76.5" y2="31.5" stroke="rgba(0,0,0,0.24)" strokeWidth="0.9" />
+        {/* Woven vertical wordmark on extended strap */}
+        {label && extendedHeight >= 100 && (
+          <g transform={`translate(58 ${labelCenterY}) rotate(-90)`}>
+            <text
+              x="0"
+              y="0"
+              textAnchor="middle"
+              dominantBaseline="central"
+              fill="#FFFFFF"
+              fillOpacity="0.95"
+              fontFamily="'IBM Plex Mono', ui-monospace, monospace"
+              fontSize="13.5"
+              fontWeight="600"
+              letterSpacing="0.22em"
+            >
+              {label}
+            </text>
+          </g>
+        )}
         {/* Silver snap rivet */}
         <circle cx="58.4" cy="22.8" r="5.1" fill="rgba(0,0,0,0.34)" />
         <circle cx="58" cy="21.6" r="4.6" fill="url(#ly3-rib-rivet)" stroke="#1E293B" strokeWidth="0.65" />

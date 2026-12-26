@@ -1,41 +1,62 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  CalendarDays,
   Check,
   CheckCircle2,
   ExternalLink,
+  GitMerge,
   Github,
   Globe,
   Linkedin,
   Lock,
+  Mail,
+  MessageCircle,
   ShieldCheck,
   Twitter,
   X,
 } from 'lucide-react';
-import type { ConnectEvent, UserProfile } from '../db/database';
+import {
+  resolveProfileForEvent,
+  type ConnectEvent,
+  type Connection,
+  type UserProfile,
+} from '../db/database';
 import {
   buildDropUrl,
   encodeDropPayload,
   formatSocialUrl,
   generateHandshakeId,
   maskName,
+  sanitizeExternalUrl,
   type DropPayload,
 } from '../lib/validation';
 import { useWakeLock } from '../lib/useWakeLock';
 import { vibrateNfcDone } from '../lib/haptics';
+import { findMatchingEvent } from '../lib/eventMatch';
+import { findExistingConnection, planConnectionMerge } from '../lib/connectionMerge';
 import { TicketButton } from './ui/TicketButton';
 import { InfoTooltip } from './ui/InfoTooltip';
 
 interface MutualDropSheetProps {
   incoming: DropPayload | null;
   myProfile: UserProfile;
+  events: ConnectEvent[];
+  connections: Connection[];
   activeEvent?: ConnectEvent;
   sessionId: string;
   shareMode: 'qr' | 'nfc';
   expectedHandshakeId?: string;
   onClose: () => void;
-  onQueueIncoming?: (payload: DropPayload, handshakeId: string) => Promise<void>;
-  onSaveAndReciprocate: (note: string, quickTags: string[], handshakeId: string) => Promise<void>;
+  onQueueIncoming?: (payload: DropPayload, handshakeId: string, eventId?: string) => Promise<void>;
+  onSetDefaultEvent?: (eventId: string) => void | Promise<void>;
+  onMergeConnection: (existingId: string, payload: DropPayload) => Promise<void>;
+  onSaveAndReciprocate: (
+    note: string,
+    quickTags: string[],
+    handshakeId: string,
+    eventId?: string
+  ) => Promise<void>;
 }
 
 const QUICK_TOPICS = ['AI / Agents', 'Hardware', 'Hackathon Collab', 'Hiring / Gigs', 'Open Source'];
@@ -43,110 +64,311 @@ const QUICK_TOPICS = ['AI / Agents', 'Hardware', 'Hackathon Collab', 'Hiring / G
 export function MutualDropSheet({
   incoming,
   myProfile,
+  events,
+  connections,
   activeEvent,
   sessionId,
   shareMode,
   expectedHandshakeId,
   onClose,
   onQueueIncoming,
+  onSetDefaultEvent,
+  onMergeConnection,
   onSaveAndReciprocate,
 }: MutualDropSheetProps) {
   const [note, setNote] = useState('');
   const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
   const [unlocked, setUnlocked] = useState(false);
   const [returnQr, setReturnQr] = useState('');
+  const [mergeStatus, setMergeStatus] = useState<'idle' | 'merging' | 'merged'>('idle');
+  const [eventSelection, setEventSelection] = useState<{ sheetKey: string; eventId: string }>({
+    sheetKey: '',
+    eventId: '',
+  });
+
+  const sheetKey = incoming
+    ? `${incoming.sid}|${incoming.hs ?? ''}|${expectedHandshakeId ?? ''}`
+    : '';
+  // Keep one stable handshake ID per drop session when scanning a static QR
+  // that carries no `hs`, so queue, Return QR, display, and save all agree.
+  const fallbackHsRef = useRef<{ key: string; hs: string }>({ key: '', hs: '' });
+  if (!incoming) {
+    fallbackHsRef.current = { key: '', hs: '' };
+  } else if (fallbackHsRef.current.key !== sheetKey) {
+    fallbackHsRef.current = {
+      key: sheetKey,
+      hs: incoming.hs || expectedHandshakeId || generateHandshakeId(),
+    };
+  }
+  const effectiveHs = incoming ? fallbackHsRef.current.hs : '';
+  const pickedEventId = eventSelection.sheetKey === sheetKey ? eventSelection.eventId : '';
+
+  // Capture connections from before this drop is auto-queued so the freshly
+  // created pending record is never mistaken for a pre-existing profile.
+  const preexistingConnectionsRef = useRef<{ key: string; list: Connection[] }>({
+    key: '',
+    list: [],
+  });
+  if (!incoming) {
+    preexistingConnectionsRef.current = { key: '', list: [] };
+  } else if (preexistingConnectionsRef.current.key !== sheetKey) {
+    preexistingConnectionsRef.current = { key: sheetKey, list: connections };
+  }
+  const preexistingConnections =
+    incoming && preexistingConnectionsRef.current.key === sheetKey
+      ? preexistingConnectionsRef.current.list
+      : connections;
+
+  const existingMatch = useMemo(
+    () =>
+      incoming
+        ? findExistingConnection(
+            preexistingConnections,
+            incoming,
+            incoming.hs || expectedHandshakeId
+          )
+        : null,
+    [incoming, preexistingConnections, expectedHandshakeId]
+  );
+  const existingConnection = useMemo(() => {
+    if (!existingMatch) return null;
+    return connections.find((c) => c.id === existingMatch.connection.id) ?? existingMatch.connection;
+  }, [connections, existingMatch]);
+  const mergePlan = useMemo(
+    () => (incoming && existingConnection ? planConnectionMerge(existingConnection, incoming) : null),
+    [incoming, existingConnection]
+  );
+
+  const matchedIncoming = useMemo(
+    () => (incoming?.e ? findMatchingEvent(events, incoming.e) : null),
+    [events, incoming?.e]
+  );
+
+  const defaultEventId = useMemo(() => {
+    // Prefer a smart match (exact ID, alias, canonical key, or fuzzy title) to avoid duplicates.
+    if (matchedIncoming) return matchedIncoming.event.id;
+    const localIds = new Set(events.map((ev) => ev.id));
+    if (activeEvent?.id && localIds.has(activeEvent.id)) return activeEvent.id;
+    if (incoming?.e?.id && localIds.has(incoming.e.id)) return incoming.e.id;
+    return events[0]?.id || incoming?.e?.id || '';
+  }, [events, activeEvent?.id, incoming?.e?.id, matchedIncoming]);
+
+  const pickedEventAvailable =
+    Boolean(pickedEventId) &&
+    (events.some((ev) => ev.id === pickedEventId) || incoming?.e?.id === pickedEventId);
+  const effectiveEventId = pickedEventAvailable ? pickedEventId : defaultEventId;
+
+  const selectedLocalEvent = events.find((ev) => ev.id === effectiveEventId);
+  const selectedEventContext = useMemo(() => {
+    if (selectedLocalEvent) {
+      return {
+        id: selectedLocalEvent.id,
+        title: selectedLocalEvent.title,
+        desc: selectedLocalEvent.description,
+        v: selectedLocalEvent.venue,
+        tags: selectedLocalEvent.tags,
+      };
+    }
+    if (incoming?.e?.id === effectiveEventId) return incoming.e;
+    if (activeEvent?.id === effectiveEventId) {
+      return {
+        id: activeEvent.id,
+        title: activeEvent.title,
+        desc: activeEvent.description,
+        v: activeEvent.venue,
+        tags: activeEvent.tags,
+      };
+    }
+    return incoming?.e;
+  }, [selectedLocalEvent, incoming?.e, activeEvent, effectiveEventId]);
+
+  const eventOptions = useMemo(() => {
+    const list = events.map((ev) => ({
+      id: ev.id,
+      title: ev.title,
+      cardOverride: Boolean(ev.cardOverride),
+    }));
+    // Keep the incoming remote event selectable ONLY if it is genuinely distinct from existing local events,
+    // or if the user explicitly wants to split a fuzzy match into a separate event.
+    if (
+      incoming?.e?.id &&
+      !list.some((ev) => ev.id === incoming.e!.id) &&
+      (!matchedIncoming || matchedIncoming.reason === 'fuzzy')
+    ) {
+      list.push({
+        id: incoming.e.id,
+        title: `New: ${incoming.e.title}`,
+        cardOverride: false,
+      });
+    }
+    if (effectiveEventId && !list.some((ev) => ev.id === effectiveEventId)) {
+      const fallbackTitle =
+        incoming?.e?.id === effectiveEventId
+          ? incoming.e.title
+          : activeEvent?.id === effectiveEventId
+            ? activeEvent.title
+            : '';
+      if (fallbackTitle) {
+        list.unshift({
+          id: effectiveEventId,
+          title: fallbackTitle,
+          cardOverride: Boolean(
+            activeEvent?.id === effectiveEventId && activeEvent.cardOverride
+          ),
+        });
+      }
+    }
+    return list;
+  }, [events, effectiveEventId, incoming?.e, activeEvent, matchedIncoming]);
+
+  const effectiveProfile = useMemo(
+    () =>
+      incoming ? resolveProfileForEvent(myProfile, selectedLocalEvent ?? activeEvent) : myProfile,
+    [incoming, myProfile, selectedLocalEvent, activeEvent]
+  );
 
   useWakeLock(Boolean(incoming));
 
   useEffect(() => {
     setNote('');
     setSelectedTopics([]);
+    setEventSelection({ sheetKey: '', eventId: '' });
+    setMergeStatus('idle');
     if (!incoming) {
       setUnlocked(false);
       setReturnQr('');
       return;
     }
 
-    const hs = incoming.hs || expectedHandshakeId || generateHandshakeId();
     // If this incoming QR already has ack=true matching an initiated handshake, unlock right away!
     const autoUnlocked = Boolean(incoming.ack && expectedHandshakeId && incoming.hs === expectedHandshakeId);
     setUnlocked(autoUnlocked);
 
-    // Immediately generate Person B's Return QR so Person A can scan back with zero taps.
+    if (autoUnlocked) {
+      vibrateNfcDone();
+      onSaveAndReciprocate('', [], effectiveHs, defaultEventId || undefined).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming?.sid, incoming?.hs, expectedHandshakeId]);
+
+  // Queue incoming pass locally right away so it is never lost, and keep the
+  // pending record's event in sync when the user changes it in the sheet.
+  useEffect(() => {
+    if (!incoming) return;
+    const autoUnlocked = Boolean(incoming.ack && expectedHandshakeId && incoming.hs === expectedHandshakeId);
+    if (autoUnlocked) return;
+    onQueueIncoming?.(incoming, effectiveHs, effectiveEventId || undefined).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming?.sid, incoming?.hs, expectedHandshakeId, effectiveEventId]);
+
+  // Generate Person B's Return QR for the selected event so Person A can scan
+  // back with zero taps; regenerates whenever the event selection changes.
+  useEffect(() => {
+    if (!incoming) {
+      setReturnQr('');
+      return;
+    }
     let cancelled = false;
     const token = encodeDropPayload(
-      myProfile,
+      effectiveProfile,
       sessionId,
-      activeEvent
-        ? {
-            id: activeEvent.id,
-            title: activeEvent.title,
-            desc: activeEvent.description,
-            v: activeEvent.venue,
-            tags: activeEvent.tags,
-          }
-        : incoming.e,
-      { hs, ack: true }
+      selectedEventContext,
+      { hs: effectiveHs, ack: true }
     );
     QRCode.toDataURL(buildDropUrl(token), { width: 208, margin: 1 })
       .then((qr) => {
         if (!cancelled) setReturnQr(qr);
       })
       .catch(() => {});
-
-    if (autoUnlocked) {
-      vibrateNfcDone();
-      onSaveAndReciprocate('', [], hs).catch(() => {});
-    } else if (onQueueIncoming) {
-      // Queue incoming pass locally right away so it is never lost while switching to Return QR
-      onQueueIncoming(incoming, hs).catch(() => {});
-    }
-
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [incoming?.sid, incoming?.hs, expectedHandshakeId]);
+  }, [incoming?.sid, incoming?.hs, expectedHandshakeId, effectiveEventId, selectedEventContext, effectiveProfile]);
 
   if (!incoming) return null;
 
-  const eventLabel = incoming.e?.title || activeEvent?.title || 'Event';
-  const effectiveHs = incoming.hs || expectedHandshakeId || generateHandshakeId();
+  const eventLabel =
+    selectedLocalEvent?.title ||
+    (incoming.e?.id === effectiveEventId ? incoming.e.title : '') ||
+    activeEvent?.title ||
+    incoming.e?.title ||
+    'Event';
+
+  const existingPortfolio = existingConnection
+    ? sanitizeExternalUrl(existingConnection.portfolioUrl)
+    : undefined;
+  const existingGithub = existingConnection
+    ? formatSocialUrl('github', existingConnection.socials.github)
+    : undefined;
+  const existingX = existingConnection
+    ? formatSocialUrl('x', existingConnection.socials.x)
+    : undefined;
+  const existingLinkedin = existingConnection
+    ? formatSocialUrl('linkedin', existingConnection.socials.linkedin)
+    : undefined;
+  const existingEmail = existingConnection?.socials.email?.trim();
+  const existingWhatsapp = existingConnection?.socials.whatsapp?.replace(/[^\d+]/g, '');
+  const existingLastMeetAt = existingConnection
+    ? existingConnection.unlockedAt ?? existingConnection.createdAt
+    : 0;
+  const existingLastMeetLabel = existingConnection
+    ? new Date(existingLastMeetAt).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      })
+    : '';
 
   const toggleTopic = (topic: string) => {
     setSelectedTopics((prev) => (prev.includes(topic) ? prev.filter((t) => t !== topic) : [...prev, topic]));
   };
 
   const handleReciprocateAndUnlock = async () => {
-    await onSaveAndReciprocate(note.trim(), selectedTopics, effectiveHs);
+    await onSaveAndReciprocate(note.trim(), selectedTopics, effectiveHs, effectiveEventId || undefined);
     vibrateNfcDone();
     setUnlocked(true);
   };
 
+  const handleMergeNewDetails = async () => {
+    if (!incoming || !existingConnection || !mergePlan?.hasNew || mergeStatus === 'merging') return;
+    setMergeStatus('merging');
+    try {
+      await onMergeConnection(existingConnection.id, incoming);
+      setMergeStatus('merged');
+    } catch {
+      setMergeStatus('idle');
+    }
+  };
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center">
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center">
       <div
         style={{
-          backgroundColor: 'var(--ft-surface)',
+          backgroundColor: 'var(--ft-sheet-bg)',
           color: 'var(--ft-fg)',
           borderColor: 'var(--ft-line)',
         }}
-        className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto"
+        className="liquid-sheet w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto"
       >
         <div style={{ borderColor: 'var(--ft-line)' }} className="flex items-center justify-between border-b border-dashed pb-3">
           <div style={{ color: 'var(--ft-fg-muted)' }} className="font-mono-tech text-[11px] flex items-center gap-1.5">
-            {unlocked ? (
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+            {existingConnection ? (
+              <CheckCircle2 style={{ color: 'var(--ft-success)' }} className="w-3.5 h-3.5" />
+            ) : unlocked ? (
+              <ShieldCheck style={{ color: 'var(--ft-success)' }} className="w-3.5 h-3.5" />
             ) : (
-              <Lock className="w-3.5 h-3.5 text-amber-600" />
+              <Lock style={{ color: 'var(--ft-warning)' }} className="w-3.5 h-3.5" />
             )}
             <span>
-              {eventLabel} · {unlocked ? 'Mutual Unlocked' : 'Locked until both share'}
+              {existingConnection
+                ? `${existingConnection.eventTitle || eventLabel} · Saved profile`
+                : `${eventLabel} · ${unlocked ? 'Mutual Unlocked' : 'Locked until both share'}`}
             </span>
-            {!unlocked && (
+            {!existingConnection && !unlocked && (
               <InfoTooltip
                 label="Why details are locked"
-                text="Role, links, portfolio, and socials stay hidden until you share your pass back."
+                text="Role, links, portfolio, and socials stay hidden until you share your card back."
               />
             )}
           </div>
@@ -155,44 +377,355 @@ export function MutualDropSheet({
           </button>
         </div>
 
-        {!unlocked ? (
+        {existingConnection ? (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  style={{
+                    backgroundColor: 'var(--ft-success-bg)',
+                    color: 'var(--ft-success)',
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-mono-tech text-[10px]"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  {existingConnection.handshakeStatus === 'mutual' ? 'Saved profile' : 'Pending profile'}
+                </span>
+                <span
+                  style={{ color: 'var(--ft-fg-muted)' }}
+                  className="font-mono-tech text-[10px] inline-flex items-center gap-1"
+                >
+                  <CalendarDays className="w-3 h-3" />
+                  Last met · {existingConnection.eventTitle || eventLabel} · {existingLastMeetLabel}
+                </span>
+              </div>
+              <h2 className="font-display text-3xl leading-tight break-words">
+                {existingConnection.name}
+              </h2>
+              {existingConnection.headline && (
+                <p style={{ color: 'var(--ft-fg-muted)' }} className="text-sm">
+                  {existingConnection.headline}
+                </p>
+              )}
+            </div>
+
+            {existingConnection.note && (
+              <div
+                style={{
+                  backgroundColor: 'var(--ft-surface-raised)',
+                  borderColor: 'var(--ft-accent)',
+                }}
+                className="rounded-xl border-l-2 px-3 py-2 text-xs leading-relaxed"
+              >
+                {existingConnection.note}
+              </div>
+            )}
+
+            {existingConnection.skills.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {existingConnection.skills.map((skill) => (
+                  <span
+                    key={skill}
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                    }}
+                    className="px-2.5 py-1 rounded-md border font-mono-tech text-[11px]"
+                  >
+                    {skill}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {(existingPortfolio ||
+              existingGithub ||
+              existingX ||
+              existingLinkedin ||
+              existingEmail ||
+              existingWhatsapp) && (
+              <div className="flex flex-wrap gap-2">
+                {existingPortfolio && (
+                  <a
+                    href={existingPortfolio}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                    }}
+                    className="px-3 py-1.5 rounded-full border text-xs inline-flex items-center gap-1.5 hover:brightness-95 transition"
+                  >
+                    <Globe className="w-3.5 h-3.5" style={{ color: 'var(--ft-accent)' }} />
+                    Website
+                    <ExternalLink className="w-3 h-3 opacity-60" />
+                  </a>
+                )}
+                {existingGithub && (
+                  <a
+                    href={existingGithub}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                    }}
+                    className="px-3 py-1.5 rounded-full border text-xs inline-flex items-center gap-1.5 hover:brightness-95 transition"
+                  >
+                    <Github className="w-3.5 h-3.5" />
+                    GitHub
+                  </a>
+                )}
+                {existingX && (
+                  <a
+                    href={existingX}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                    }}
+                    className="px-3 py-1.5 rounded-full border text-xs inline-flex items-center gap-1.5 hover:brightness-95 transition"
+                  >
+                    <Twitter className="w-3.5 h-3.5" />
+                    X
+                  </a>
+                )}
+                {existingLinkedin && (
+                  <a
+                    href={existingLinkedin}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                    }}
+                    className="px-3 py-1.5 rounded-full border text-xs inline-flex items-center gap-1.5 hover:brightness-95 transition"
+                  >
+                    <Linkedin className="w-3.5 h-3.5" />
+                    LinkedIn
+                  </a>
+                )}
+                {existingEmail && (
+                  <a
+                    href={`mailto:${encodeURIComponent(existingEmail)}`}
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                    }}
+                    className="px-3 py-1.5 rounded-full border text-xs inline-flex items-center gap-1.5 hover:brightness-95 transition"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    Email
+                  </a>
+                )}
+                {existingWhatsapp && (
+                  <a
+                    href={`https://wa.me/${existingWhatsapp.replace(/^\+/, '')}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                    }}
+                    className="px-3 py-1.5 rounded-full border text-xs inline-flex items-center gap-1.5 hover:brightness-95 transition"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    WhatsApp
+                  </a>
+                )}
+              </div>
+            )}
+
+            {(mergePlan?.hasNew || mergeStatus === 'merged') && (
+              <div
+                style={{
+                  backgroundColor: 'var(--ft-surface-raised)',
+                  borderColor: 'var(--ft-line)',
+                }}
+                className="rounded-xl border p-3 space-y-2"
+              >
+                {mergePlan?.hasNew ? (
+                  <>
+                    <p
+                      style={{ color: 'var(--ft-fg-muted)' }}
+                      className="font-mono-tech text-[10px] uppercase tracking-wider"
+                    >
+                      New details in this drop
+                    </p>
+                    {mergePlan.newFields.map((field) => (
+                      <p key={field.key} className="text-[11px] leading-snug break-words">
+                        <span style={{ color: 'var(--ft-accent)' }} className="font-medium">
+                          + {field.label}:
+                        </span>{' '}
+                        {field.value}
+                      </p>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => void handleMergeNewDetails()}
+                      disabled={mergeStatus === 'merging'}
+                      style={{ backgroundColor: 'var(--ft-accent)', color: 'var(--ft-bg)' }}
+                      className="w-full h-9 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 transition disabled:opacity-60"
+                    >
+                      <GitMerge className="w-3.5 h-3.5" />
+                      {mergeStatus === 'merging' ? 'Merging...' : 'Merge new details'}
+                    </button>
+                  </>
+                ) : (
+                  <p style={{ color: 'var(--ft-success)' }} className="text-[11px] flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    New details merged into saved profile.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {returnQr && (
+              <div
+                style={{
+                  backgroundColor: 'var(--ft-surface-raised)',
+                  color: 'var(--ft-fg)',
+                  borderColor: 'var(--ft-line)',
+                }}
+                className="rounded-2xl border p-3.5 text-center space-y-2"
+              >
+                <p
+                  style={{ color: 'var(--ft-accent)' }}
+                  className="font-mono-tech text-[10px] uppercase tracking-wider"
+                >
+                  Your QR · Share your info with them
+                </p>
+                <div className="inline-block p-1.5 bg-white rounded-xl border border-black/10">
+                  <img src={returnQr} alt="Your Return QR code" className="w-40 h-40 block" />
+                </div>
+                <p style={{ color: 'var(--ft-fg-muted)' }} className="text-xs">
+                  Let <strong style={{ color: 'var(--ft-fg)' }}>{existingConnection.name}</strong> scan this to save your details.
+                </p>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              style={{ backgroundColor: 'var(--ft-fg)', color: 'var(--ft-bg)' }}
+              className="w-full h-10 rounded-xl text-sm font-medium hover:brightness-95 transition"
+            >
+              Done
+            </button>
+          </div>
+        ) : !unlocked ? (
           <>
             {/* Instant Return QR for frictionless double-scan */}
             {returnQr && (
-              <div className="rounded-2xl bg-white text-[#141413] border border-black/10 p-3.5 text-center space-y-2">
-                <p className="font-mono-tech text-[10px] uppercase tracking-wider text-[#1D4ED8]">
+              <div
+                style={{
+                  backgroundColor: 'var(--ft-surface-raised)',
+                  color: 'var(--ft-fg)',
+                  borderColor: 'var(--ft-line)',
+                }}
+                className="rounded-2xl border p-3.5 text-center space-y-2"
+              >
+                <p
+                  style={{ color: 'var(--ft-accent)' }}
+                  className="font-mono-tech text-[10px] uppercase tracking-wider"
+                >
                   Contact queued · Show this to scan back
                 </p>
                 <div className="inline-block p-1.5 bg-white rounded-xl border border-black/10">
                   <img src={returnQr} alt="Your Return QR code" className="w-40 h-40 block" />
                 </div>
-                <p className="text-xs text-[#57534E]">
-                  Let <strong className="text-[#141413]">{maskName(incoming.n)}</strong> scan this right away, then unlock details below.
+                <p style={{ color: 'var(--ft-fg-muted)' }} className="text-xs">
+                  Let <strong style={{ color: 'var(--ft-fg)' }}>{maskName(incoming.n)}</strong> scan this right away, then unlock details below.
                 </p>
               </div>
             )}
 
             {/* Masked Preview — Details hidden until user shares back */}
-            <div className="rounded-2xl bg-white/85 text-[#141413] border border-black/10 px-4 py-3 flex items-center justify-between gap-2">
+            <div
+              style={{
+                backgroundColor: 'var(--ft-surface-raised)',
+                color: 'var(--ft-fg)',
+                borderColor: 'var(--ft-line)',
+              }}
+              className="rounded-2xl border px-4 py-3 flex items-center justify-between gap-2"
+            >
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-full bg-amber-500/15 border border-amber-600/30 flex items-center justify-center shrink-0">
-                  <Lock className="w-4 h-4 text-amber-700" />
+                <div
+                  style={{
+                    backgroundColor: 'var(--ft-warning-bg)',
+                    borderColor: 'var(--ft-warning-border)',
+                  }}
+                  className="w-9 h-9 rounded-full border flex items-center justify-center shrink-0"
+                >
+                  <Lock style={{ color: 'var(--ft-warning)' }} className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <h2 className="font-display text-xl leading-tight truncate">{maskName(incoming.n)}</h2>
-                  <p className="font-mono-tech text-[10px] text-[#57534E]">
+                  <p style={{ color: 'var(--ft-fg-muted)' }} className="font-mono-tech text-[10px]">
                     {shareMode.toUpperCase()} · {effectiveHs.slice(-8)}
                   </p>
                 </div>
               </div>
-              <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 shrink-0">
+              <span
+                style={{
+                  backgroundColor: 'var(--ft-warning-bg)',
+                  color: 'var(--ft-warning)',
+                }}
+                className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full shrink-0"
+              >
                 Queued
               </span>
             </div>
 
-            {/* Quick 10s Context Note before unlocking */}
+            {/* Event selector + quick 10s context note before unlocking */}
             <div className="space-y-2">
-              <p className="font-mono-tech text-[11px] uppercase tracking-wider text-[#57534E]">
+              {eventOptions.length > 0 && (
+                <div className="relative">
+                  <CalendarDays
+                    style={{ color: 'var(--ft-accent)' }}
+                    className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  />
+                  <select
+                    aria-label="Select event"
+                    value={effectiveEventId}
+                    onChange={(e) => {
+                      const nextEventId = e.target.value;
+                      setEventSelection({ sheetKey, eventId: nextEventId });
+                      void onSetDefaultEvent?.(nextEventId);
+                    }}
+                    style={{
+                      backgroundColor: 'var(--ft-surface-raised)',
+                      borderColor: 'var(--ft-line)',
+                      color: 'var(--ft-fg)',
+                    }}
+                    className="w-full h-10 pl-9 pr-8 rounded-xl border text-xs font-mono-tech outline-none cursor-pointer"
+                  >
+                    {eventOptions.map((ev) => (
+                      <option
+                        key={ev.id}
+                        value={ev.id}
+                        style={{ color: 'var(--ft-fg)', backgroundColor: 'var(--ft-surface)' }}
+                      >
+                        {ev.title} {ev.cardOverride ? '• Custom' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {incoming.e &&
+                selectedLocalEvent &&
+                matchedIncoming?.reason === 'fuzzy' &&
+                effectiveEventId === matchedIncoming.event.id &&
+                incoming.e.title.trim().toLowerCase() !== selectedLocalEvent.title.trim().toLowerCase() && (
+                  <p style={{ color: 'var(--ft-fg-muted)' }} className="font-mono-tech text-[10px] px-1">
+                    Matched &ldquo;{incoming.e.title}&rdquo; &rarr; &ldquo;{selectedLocalEvent.title}&rdquo; (no duplicate).
+                  </p>
+                )}
+              <p
+                style={{ color: 'var(--ft-fg-muted)' }}
+                className="font-mono-tech text-[11px] uppercase tracking-wider"
+              >
                 Topic Discussed (optional)
               </p>
               <div className="flex flex-wrap gap-1.5">
@@ -203,11 +736,20 @@ export function MutualDropSheet({
                       key={t}
                       type="button"
                       onClick={() => toggleTopic(t)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-mono-tech border transition ${
+                      style={
                         active
-                          ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                          : 'bg-white/80 text-[#141413] border-black/10'
-                      }`}
+                          ? {
+                              backgroundColor: 'var(--ft-accent)',
+                              color: 'var(--ft-bg)',
+                              borderColor: 'var(--ft-accent)',
+                            }
+                          : {
+                              backgroundColor: 'var(--ft-surface-raised)',
+                              color: 'var(--ft-fg)',
+                              borderColor: 'var(--ft-line)',
+                            }
+                      }
+                      className="px-2.5 py-1 rounded-lg text-xs font-mono-tech border transition hover:brightness-95"
                     >
                       {t}
                     </button>
@@ -219,7 +761,12 @@ export function MutualDropSheet({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Quick 1-line note (e.g. Met by stage, building AI tools)"
-                className="w-full h-10 px-3 rounded-xl bg-white text-[#141413] border border-black/15 text-sm"
+                style={{
+                  backgroundColor: 'var(--ft-surface-raised)',
+                  color: 'var(--ft-fg)',
+                  borderColor: 'var(--ft-line)',
+                }}
+                className="w-full h-10 px-3 rounded-xl border text-sm outline-none placeholder:opacity-60"
               />
             </div>
 
@@ -234,20 +781,31 @@ export function MutualDropSheet({
           </>
         ) : (
           <div className="space-y-4">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-600/15 text-emerald-800 font-mono-tech text-xs">
+            <div
+              style={{
+                backgroundColor: 'var(--ft-success-bg)',
+                color: 'var(--ft-success)',
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-mono-tech text-xs"
+            >
               <CheckCircle2 className="w-3.5 h-3.5" /> Mutual connection unlocked
             </div>
 
             {/* Unlocked Full Details */}
             <div className="space-y-1">
               <h2 className="font-display text-3xl leading-tight">{incoming.n}</h2>
-              {incoming.h && <p className="text-sm text-[#57534E]">{incoming.h}</p>}
+              {incoming.h && (
+                <p style={{ color: 'var(--ft-fg-muted)' }} className="text-sm">
+                  {incoming.h}
+                </p>
+              )}
               {incoming.u && (
                 <a
                   href={incoming.u}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 font-mono-tech text-xs text-[#1D4ED8] hover:underline"
+                  style={{ color: 'var(--ft-accent)' }}
+                  className="inline-flex items-center gap-1 font-mono-tech text-xs hover:underline"
                 >
                   {incoming.u.replace(/^https?:\/\//, '')}
                   <ExternalLink className="w-3 h-3" />
@@ -256,13 +814,18 @@ export function MutualDropSheet({
             </div>
 
             {/* 1-click follow-up pills */}
-            <div className="flex flex-wrap gap-1.5 text-[#141413]">
+            <div className="flex flex-wrap gap-1.5">
               {incoming.u && (
                 <a
                   href={incoming.u}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-2.5 py-1 rounded-full bg-white border border-black/10 text-xs flex items-center gap-1"
+                  style={{
+                    backgroundColor: 'var(--ft-surface-raised)',
+                    borderColor: 'var(--ft-line)',
+                    color: 'var(--ft-fg)',
+                  }}
+                  className="px-2.5 py-1 rounded-full border text-xs flex items-center gap-1"
                 >
                   <Globe className="w-3 h-3" /> Portfolio
                 </a>
@@ -272,7 +835,12 @@ export function MutualDropSheet({
                   href={formatSocialUrl('x', incoming.s?.x)}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-2.5 py-1 rounded-full bg-white border border-black/10 text-xs flex items-center gap-1"
+                  style={{
+                    backgroundColor: 'var(--ft-surface-raised)',
+                    borderColor: 'var(--ft-line)',
+                    color: 'var(--ft-fg)',
+                  }}
+                  className="px-2.5 py-1 rounded-full border text-xs flex items-center gap-1"
                 >
                   <Twitter className="w-3 h-3" /> X
                 </a>
@@ -282,7 +850,12 @@ export function MutualDropSheet({
                   href={formatSocialUrl('github', incoming.s?.gh)}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-2.5 py-1 rounded-full bg-white border border-black/10 text-xs flex items-center gap-1"
+                  style={{
+                    backgroundColor: 'var(--ft-surface-raised)',
+                    borderColor: 'var(--ft-line)',
+                    color: 'var(--ft-fg)',
+                  }}
+                  className="px-2.5 py-1 rounded-full border text-xs flex items-center gap-1"
                 >
                   <Github className="w-3 h-3" /> GitHub
                 </a>
@@ -292,7 +865,12 @@ export function MutualDropSheet({
                   href={formatSocialUrl('linkedin', incoming.s?.li)}
                   target="_blank"
                   rel="noreferrer"
-                  className="px-2.5 py-1 rounded-full bg-white border border-black/10 text-xs flex items-center gap-1"
+                  style={{
+                    backgroundColor: 'var(--ft-surface-raised)',
+                    borderColor: 'var(--ft-line)',
+                    color: 'var(--ft-fg)',
+                  }}
+                  className="px-2.5 py-1 rounded-full border text-xs flex items-center gap-1"
                 >
                   <Linkedin className="w-3 h-3" /> LinkedIn
                 </a>
@@ -301,9 +879,16 @@ export function MutualDropSheet({
 
             {/* Return QR so the other party also unlocks */}
             {returnQr && (
-              <div className="rounded-2xl bg-white border border-black/10 p-3 text-center space-y-2">
-                <p className="text-xs text-[#57534E]">
-                  Let <strong className="text-[#141413]">{incoming.n}</strong> scan this Return QR to unlock your details too:
+              <div
+                style={{
+                  backgroundColor: 'var(--ft-surface-raised)',
+                  color: 'var(--ft-fg)',
+                  borderColor: 'var(--ft-line)',
+                }}
+                className="rounded-2xl border p-3 text-center space-y-2"
+              >
+                <p style={{ color: 'var(--ft-fg-muted)' }} className="text-xs">
+                  Let <strong style={{ color: 'var(--ft-fg)' }}>{incoming.n}</strong> scan this Return QR to unlock your details too:
                 </p>
                 <div className="inline-block p-2 bg-white rounded-xl border border-black/10">
                   <img src={returnQr} alt="Return Handshake QR" className="w-36 h-36" />
@@ -314,7 +899,8 @@ export function MutualDropSheet({
             <button
               type="button"
               onClick={onClose}
-              className="w-full h-10 rounded-xl bg-[#141413] text-white text-sm font-medium"
+              style={{ backgroundColor: 'var(--ft-fg)', color: 'var(--ft-bg)' }}
+              className="w-full h-10 rounded-xl text-sm font-medium hover:brightness-95 transition"
             >
               Done
             </button>

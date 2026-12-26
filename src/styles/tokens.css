@@ -10,6 +10,21 @@
   --ft-font-display: 'Instrument Serif', Georgia, serif;
   --ft-font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
   --ft-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  --ft-bg: #F7F4EE;
+  --ft-surface: #EFECE4;
+  --ft-surface-raised: #FFFFFF;
+  --ft-fg: #141413;
+  --ft-fg-muted: #57534E;
+  --ft-line: rgba(20, 20, 19, 0.12);
+  --ft-accent: #1D4ED8;
+  --ft-accent-soft: rgba(29, 78, 216, 0.10);
+  --ft-success: #047857;
+  --ft-success-bg: rgba(5, 150, 105, 0.14);
+  --ft-success-border: rgba(5, 150, 105, 0.30);
+  --ft-warning: #B45309;
+  --ft-warning-bg: rgba(217, 119, 6, 0.14);
+  --ft-warning-border: rgba(217, 119, 6, 0.32);
 }
 
 [data-card-theme='obsidian'] {
@@ -25,6 +40,12 @@
   --ft-card-border: rgba(255, 255, 255, 0.16);
   --ft-card-accent: #60A5FA;
   --ft-card-pill-bg: rgba(255, 255, 255, 0.09);
+  --ft-success: #34D399;
+  --ft-success-bg: rgba(52, 211, 153, 0.16);
+  --ft-success-border: rgba(52, 211, 153, 0.35);
+  --ft-warning: #FBBF24;
+  --ft-warning-bg: rgba(251, 191, 36, 0.16);
+  --ft-warning-border: rgba(251, 191, 36, 0.35);
 }
 
 [data-card-theme='paper'] {
@@ -40,4 +61,10 @@
   --ft-card-border: rgba(20, 20, 19, 0.14);
   --ft-card-accent: #1D4ED8;
   --ft-card-pill-bg: rgba(20, 20, 19, 0.05);
+  --ft-success: #047857;
+  --ft-success-bg: rgba(5, 150, 105, 0.14);
+  --ft-success-border: rgba(5, 150, 105, 0.30);
+  --ft-warning: #B45309;
+  --ft-warning-bg: rgba(217, 119, 6, 0.14);
+  --ft-warning-border: rgba(217, 119, 6, 0.32);
 }

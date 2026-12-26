@@ -5,8 +5,8 @@ import {
   CheckCircle2,
   List,
   Lock,
-  Maximize2,
   Minus,
+  Move,
   Plus,
   Search,
   SlidersHorizontal,
@@ -21,6 +21,7 @@ interface NetworkGraphViewProps {
   isDark?: boolean;
   initialEventFilter?: string | null;
   onSelectConnection: (conn: Connection) => void;
+  onOpenEvent: (eventId: string) => void;
 }
 
 type StatusFilter = 'all' | 'mutual' | 'pending';
@@ -52,8 +53,21 @@ export function NetworkGraphView({
   isDark = false,
   initialEventFilter = null,
   onSelectConnection,
+  onOpenEvent,
 }: NetworkGraphViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    // React's delegated wheel listener is passive, so preventDefault must be
+    // attached natively with { passive: false } to stop page scroll while zooming.
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setZoom((z) => Math.min(2.8, Math.max(0.4, z - e.deltaY * 0.001)));
+    };
+    canvas.addEventListener('wheel', handleWheel, { passive: false });
+    return () => canvas.removeEventListener('wheel', handleWheel);
+  }, []);
   const [eventFilter, setEventFilter] = useState<string | null>(initialEventFilter);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -198,19 +212,35 @@ export function NetworkGraphView({
       if (hub) hub.degree += 1;
     });
 
-    for (let i = 0; i < personNodes.length; i += 1) {
-      const a = personNodes[i];
-      if (!a.isMutual || !a.skills?.length) continue;
-      for (let j = i + 1; j < personNodes.length; j += 1) {
-        const b = personNodes[j];
-        if (!b.isMutual || !b.skills?.length) continue;
-        if (a.skills.some((sk) => b.skills?.includes(sk))) {
+    // O(n * k) skill-to-nodes index avoids O(n^2 * k^2) pairwise tag comparisons
+    const skillIndex = new Map<string, GraphNode[]>();
+    personNodes.forEach((node) => {
+      if (!node.isMutual || !node.skills?.length) return;
+      const seen = new Set<string>();
+      node.skills.forEach((rawSkill) => {
+        const key = rawSkill.trim().toLowerCase();
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const bucket = skillIndex.get(key);
+        if (bucket) bucket.push(node);
+        else skillIndex.set(key, [node]);
+      });
+    });
+    const linkedPairs = new Set<string>();
+    skillIndex.forEach((group) => {
+      for (let i = 0; i < group.length; i += 1) {
+        for (let j = i + 1; j < group.length; j += 1) {
+          const a = group[i];
+          const b = group[j];
+          const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+          if (linkedPairs.has(pairKey)) continue;
+          linkedPairs.add(pairKey);
           lList.push({ source: a.id, target: b.id, kind: 'tag' });
           a.degree += 1;
           b.degree += 1;
         }
       }
-    }
+    });
 
     const sim = forceSimulation<GraphNode>(nList)
       .force(
@@ -235,6 +265,12 @@ export function NetworkGraphView({
 
   const activeFocusId = hoveredNodeId || selectedNodeId;
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
+
+  useEffect(() => {
+    if (selectedNodeId && !nodeMap.has(selectedNodeId)) {
+      setSelectedNodeId(null);
+    }
+  }, [selectedNodeId, nodeMap]);
 
   const neighborIds = useMemo(() => {
     const set = new Set<string>();
@@ -262,14 +298,16 @@ export function NetworkGraphView({
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, rect.width, rect.height);
 
-    // Unified app theme palette (Warm Paper light vs Obsidian dark)
-    const bg = isDark ? '#0F1115' : '#F7F4EE';
+    // Resolve colors from active theme tokens (adaptive palette)
+    const cs = window.getComputedStyle(canvas);
+    const token = (name: string, fallback: string) => cs.getPropertyValue(name).trim() || fallback;
+    const bg = token('--ft-bg', isDark ? '#0F1115' : '#F7F4EE');
     const dotColor = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(20,20,19,0.12)';
-    const eventColor = isDark ? '#60A5FA' : '#1D4ED8';
+    const eventColor = token('--ft-accent', isDark ? '#60A5FA' : '#1D4ED8');
     const mutualColor = isDark ? '#34D399' : '#059669';
     const pendingColor = isDark ? '#FBBF24' : '#D97706';
-    const labelColor = isDark ? '#E2E8F0' : '#141413';
-    const subColor = isDark ? '#94A3B8' : '#57534E';
+    const labelColor = token('--ft-fg', isDark ? '#E2E8F0' : '#141413');
+    const subColor = token('--ft-fg-muted', isDark ? '#94A3B8' : '#57534E');
     const edgeBase = isDark ? 'rgba(148,163,184,0.28)' : 'rgba(29,78,216,0.24)';
     const edgeTag = isDark ? 'rgba(148,163,184,0.14)' : 'rgba(5,150,105,0.22)';
     const edgeDim = isDark ? 'rgba(148,163,184,0.07)' : 'rgba(20,20,19,0.07)';
@@ -395,17 +433,17 @@ export function NetworkGraphView({
     setSortMode('recent');
   };
 
-  const surfaceClass = isDark
-    ? 'bg-[#181B22]/95 border-white/12 text-[#E2E8F0]'
-    : 'bg-[#EFECE4]/95 border-black/12 text-[#141413]';
+  const surfaceClass = 'bg-[var(--ft-surface)] border-[var(--ft-line)] text-[var(--ft-fg)]';
+
+  const hasGraphContent = events.length > 0 || connections.length > 0;
 
   return (
     <div
-      className={`fixed inset-x-0 top-13 bottom-14 z-10 overflow-hidden ${
-        isDark ? 'bg-[#0F1115] text-[#E2E8F0]' : 'bg-[#F7F4EE] text-[#141413]'
-      }`}
+      style={{ backgroundColor: 'var(--ft-bg)', color: 'var(--ft-fg)' }}
+      className="fixed inset-x-0 top-13 bottom-14 z-10 overflow-hidden"
     >
-      {/* Clean Top Controls: ONLY Filters & List buttons */}
+      {/* Clean Top Controls: ONLY shown when graph has events or connections */}
+      {hasGraphContent && (
       <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between gap-2 pointer-events-none">
         <button
           type="button"
@@ -415,7 +453,7 @@ export function NetworkGraphView({
           }}
           className={`pointer-events-auto h-9 px-3.5 rounded-full border shadow-sm backdrop-blur-md text-xs font-mono-tech flex items-center gap-1.5 transition ${
             showFilters || activeFilterCount > 0
-              ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+              ? 'bg-[var(--ft-accent)] text-[var(--ft-bg)] border-[var(--ft-accent)]'
               : surfaceClass
           }`}
         >
@@ -435,13 +473,14 @@ export function NetworkGraphView({
             setShowFilters(false);
           }}
           className={`pointer-events-auto h-9 px-3 rounded-full border shadow-sm backdrop-blur-md text-xs font-mono-tech flex items-center gap-1.5 transition ${
-            showListDrawer ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]' : surfaceClass
+            showListDrawer ? 'bg-[var(--ft-accent)] text-[var(--ft-bg)] border-[var(--ft-accent)]' : surfaceClass
           }`}
         >
           <List className="w-3.5 h-3.5" />
           List ({filteredConnections.length})
         </button>
       </div>
+      )}
 
       {/* Collapsible Filter Section (all filters live here) */}
       {showFilters && (
@@ -457,7 +496,7 @@ export function NetworkGraphView({
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="font-mono-tech text-[10px] text-[#1D4ED8]"
+                  className="font-mono-tech text-[10px] text-[var(--ft-accent)]"
                 >
                   Reset
                 </button>
@@ -470,9 +509,7 @@ export function NetworkGraphView({
 
           {/* Search */}
           <div
-            className={`flex items-center gap-2 h-9 px-3 rounded-xl border ${
-              isDark ? 'bg-black/30 border-white/12' : 'bg-white border-black/12'
-            }`}
+            className="flex items-center gap-2 h-9 px-3 rounded-xl border bg-[var(--ft-surface-raised)] border-[var(--ft-line)]"
           >
             <Search className="w-3.5 h-3.5 opacity-60" />
             <input
@@ -500,10 +537,8 @@ export function NetworkGraphView({
                   onClick={() => setStatusFilter(st)}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-mono-tech border capitalize ${
                     statusFilter === st
-                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                      : isDark
-                        ? 'border-white/12 bg-white/5'
-                        : 'border-black/12 bg-white'
+                      ? 'bg-[var(--ft-accent)] text-[var(--ft-bg)] border-[var(--ft-accent)]'
+                      : 'border-[var(--ft-line)] bg-[var(--ft-surface-raised)]'
                   }`}
                 >
                   {st}
@@ -525,10 +560,8 @@ export function NetworkGraphView({
                   onClick={() => setSortMode(sm)}
                   className={`px-2.5 py-1 rounded-full text-[11px] font-mono-tech border capitalize ${
                     sortMode === sm
-                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                      : isDark
-                        ? 'border-white/12 bg-white/5'
-                        : 'border-black/12 bg-white'
+                      ? 'bg-[var(--ft-accent)] text-[var(--ft-bg)] border-[var(--ft-accent)]'
+                      : 'border-[var(--ft-line)] bg-[var(--ft-surface-raised)]'
                   }`}
                 >
                   {sm}
@@ -549,10 +582,8 @@ export function NetworkGraphView({
                     onClick={() => setEventFilter(eventFilter === ev.id ? null : ev.id)}
                     className={`px-2.5 py-1 rounded-full text-[11px] font-mono-tech border ${
                       eventFilter === ev.id
-                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                        : isDark
-                          ? 'border-white/12 bg-white/5'
-                          : 'border-black/12 bg-white'
+                        ? 'bg-[var(--ft-accent)] text-[var(--ft-bg)] border-[var(--ft-accent)]'
+                        : 'border-[var(--ft-line)] bg-[var(--ft-surface-raised)]'
                     }`}
                   >
                     {ev.title}
@@ -574,10 +605,8 @@ export function NetworkGraphView({
                     onClick={() => setTagFilter(tagFilter === tag ? null : tag)}
                     className={`px-2.5 py-1 rounded-full text-[11px] font-mono-tech border ${
                       tagFilter === tag
-                        ? 'bg-[#059669] text-white border-[#059669]'
-                        : isDark
-                          ? 'border-white/12 bg-white/5'
-                          : 'border-black/12 bg-white'
+                        ? 'bg-[var(--ft-accent)] text-[var(--ft-bg)] border-[var(--ft-accent)]'
+                        : 'border-[var(--ft-line)] bg-[var(--ft-surface-raised)]'
                     }`}
                   >
                     #{tag}
@@ -592,10 +621,6 @@ export function NetworkGraphView({
       {/* Multi-touch Pinch-Zoom & Pan Canvas */}
       <canvas
         ref={canvasRef}
-        onWheel={(e) => {
-          e.preventDefault();
-          setZoom((z) => Math.min(2.8, Math.max(0.4, z - e.deltaY * 0.001)));
-        }}
         onPointerDown={(e) => {
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
           pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -665,52 +690,55 @@ export function NetworkGraphView({
         </div>
       )}
 
-      {/* Legend */}
-      <div
-        className={`absolute left-3 bottom-4 z-20 flex items-center gap-2.5 px-2.5 py-1.5 rounded-full border font-mono-tech text-[10px] ${surfaceClass}`}
-      >
-        <span className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#1D4ED8]" /> Event
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#059669]" /> Mutual
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="w-2 h-2 rounded-full bg-[#D97706]" /> Pending
-        </span>
-      </div>
+      {/* Legend & Zoom Controls: ONLY shown when graph has events or connections */}
+      {hasGraphContent && (
+        <>
+          <div
+            className={`absolute left-3 bottom-4 z-20 flex items-center gap-2.5 px-2.5 py-1.5 rounded-full border font-mono-tech text-[10px] ${surfaceClass}`}
+          >
+            <span className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-[var(--ft-accent)]" /> Event
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-[#059669]" /> Mutual
+            </span>
+            <span className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-[#D97706]" /> Pending
+            </span>
+          </div>
 
-      {/* Floating Zoom Controls */}
-      <div className="absolute right-3 bottom-4 z-20 flex flex-col gap-1.5">
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.min(2.8, z + 0.25))}
-          aria-label="Zoom in"
-          className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center ${surfaceClass}`}
-        >
-          <Plus className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => setZoom((z) => Math.max(0.4, z - 0.25))}
-          aria-label="Zoom out"
-          className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center ${surfaceClass}`}
-        >
-          <Minus className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            setZoom(1);
-            setPan({ x: 0, y: 0 });
-            setSelectedNodeId(null);
-          }}
-          aria-label="Reset zoom"
-          className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center ${surfaceClass}`}
-        >
-          <Maximize2 className="w-4 h-4" />
-        </button>
-      </div>
+          <div className="absolute right-3 bottom-4 z-20 flex flex-col gap-1.5">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2.8, z + 0.25))}
+              aria-label="Zoom in"
+              className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center ${surfaceClass}`}
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.4, z - 0.25))}
+              aria-label="Zoom out"
+              className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center ${surfaceClass}`}
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+                setSelectedNodeId(null);
+              }}
+              aria-label="Reset zoom"
+              className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center ${surfaceClass}`}
+            >
+              <Move className="w-4 h-4" />
+            </button>
+          </div>
+        </>
+      )}
 
       {/* Sorted List Drawer */}
       {showListDrawer && (
@@ -752,7 +780,7 @@ export function NetworkGraphView({
                       {isMutual && c.headline ? ` · ${c.headline}` : ''}
                     </p>
                   </div>
-                  <span className="font-mono-tech text-[10px] text-[#1D4ED8] shrink-0">
+                  <span className="font-mono-tech text-[10px] text-[var(--ft-accent)] shrink-0">
                     {isMutual ? 'Open' : 'Unlock'}
                   </span>
                 </button>
@@ -793,12 +821,12 @@ export function NetworkGraphView({
           ) : (
             <button
               type="button"
-              onClick={() =>
-                setEventFilter(eventFilter === selectedNode.eventId ? null : selectedNode.eventId ?? null)
-              }
-              className="px-3 py-1.5 rounded-lg bg-[#1D4ED8] text-white text-xs font-medium shrink-0"
+              onClick={() => {
+                if (selectedNode.eventId) onOpenEvent(selectedNode.eventId);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[var(--ft-accent)] text-[var(--ft-bg)] text-xs font-medium shrink-0"
             >
-              {eventFilter === selectedNode.eventId ? 'Show All' : 'Isolate'}
+              Open
             </button>
           )}
         </div>

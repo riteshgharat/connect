@@ -1,32 +1,17 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react';
-
-export interface CoupledPendulumState {
-  /** Primary unified swing of the ENTIRE strap + D-ring + clasp + card assembly (anchored at top edge y=0) */
-  strapZ: number;
-  /** Gentle secondary card swivel lag around the metal swivel collar (tightly clamped so joint NEVER separates) */
-  cardLagZ: number;
-  /** Subtle 3D pitch (X) from holding angle / pointer Y */
-  tiltX: number;
-  /** Subtle 3D roll (Y) from holding angle / pointer X */
-  tiltY: number;
-  /** Horizontal parallax shift (px) for the rear clip arc visible inside the punch slot */
-  backHookShiftX: number;
-}
+import { useEffect, useRef, type PointerEvent } from 'react';
 
 /**
- * Coupled 2-body spring-damper pendulum physics bounded strictly inside the phone viewport.
+ * Coupled 2-body spring-damper pendulum physics tuned for silky 60–120fps Android motion.
+ * - Writes transforms directly to DOM refs inside rAF (ZERO React re-renders per frame!)
+ * - Low-pass filters Android accelerometer/gyroscope noise with a deadzone to kill jitter
+ * - Respects prefers-reduced-motion: reduce
  * - Moves the ENTIRE strap + rivet + D-ring + card together from the top anchor (y = 0)
- * - Adds gentle secondary swivel lag on the card without ever breaking joint alignment
- * - Clamps angles tightly so corners NEVER overflow horizontally or vertically on mobile screens
+ * - Adds gentle secondary swivel lag around the chrome collar without separating the joint
  */
 export function usePendulumPhysics(enabled = true) {
-  const [state, setState] = useState<CoupledPendulumState>({
-    strapZ: 0,
-    cardLagZ: 0,
-    tiltX: 0,
-    tiltY: 0,
-    backHookShiftX: 0,
-  });
+  const assemblyRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const backHookRef = useRef<HTMLDivElement | null>(null);
 
   const phys = useRef({
     strapZ: 0,
@@ -40,12 +25,16 @@ export function usePendulumPhysics(enabled = true) {
     tiltY: 0,
     velY: 0,
     targetY: 0,
+    // Low-pass filtered sensor targets
+    smoothGamma: 0,
+    smoothBeta: 50,
     lastTime: 0,
     initialized: false,
   });
   const wakeRef = useRef<() => void>(() => {});
+  const reducedMotionRef = useRef(false);
 
-  // Safe viewport-bounded angles (generous enough to FEEL real gravity, tight enough to never clip)
+  // Safe viewport-bounded angles (generous enough to feel real gravity, tight enough to never clip)
   const MAX_STRAP_DEG = 5.6;
   const MAX_LAG_DEG = 2.4;
   const MAX_TILT_DEG = 5.0;
@@ -53,8 +42,35 @@ export function usePendulumPhysics(enabled = true) {
   const clamp = (v: number, lim: number) => Math.max(-lim, Math.min(lim, v));
 
   useEffect(() => {
-    if (!enabled || typeof window === 'undefined') {
-      setState({ strapZ: 0, cardLagZ: 0, tiltX: 0, tiltY: 0, backHookShiftX: 0 });
+    if (typeof window === 'undefined') return;
+
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotionRef.current = mq.matches;
+
+    const applyTransforms = (
+      strapZ: number,
+      cardLagZ: number,
+      tiltX: number,
+      tiltY: number,
+      backHookShiftX: number
+    ) => {
+      if (assemblyRef.current) {
+        assemblyRef.current.style.transform = `translate3d(0,0,0) rotateZ(${strapZ.toFixed(3)}deg)`;
+      }
+      if (cardRef.current) {
+        cardRef.current.style.transform = `perspective(1000px) translate3d(0,0,0) rotateZ(${cardLagZ.toFixed(3)}deg) rotateX(${tiltX.toFixed(3)}deg) rotateY(${tiltY.toFixed(3)}deg)`;
+      }
+      if (backHookRef.current) {
+        backHookRef.current.style.transform = `translate3d(${backHookShiftX.toFixed(2)}px,0,0)`;
+      }
+    };
+
+    const resetVisuals = () => {
+      applyTransforms(0, 0, 0, 0, 0);
+    };
+
+    if (!enabled || reducedMotionRef.current) {
+      resetVisuals();
       wakeRef.current = () => {};
       return;
     }
@@ -62,37 +78,38 @@ export function usePendulumPhysics(enabled = true) {
     const p = phys.current;
     if (!p.initialized) {
       p.initialized = true;
-      p.strapZ = 2.2;
-      p.velStrapZ = -4.0;
+      p.strapZ = 2.4;
+      p.velStrapZ = -4.2;
     }
 
     let rafId = 0;
     let running = false;
     let disposed = false;
 
-    // Physical pendulum constants: alpha = -(g/L)*sin(theta - theta_g) - damping*omega
-    const G_OVER_L = 42;
-    const C_STRAP = 3.8;
-    const K_LAG = 58;
-    const C_LAG = 5.4;
-    const K_TILT = 46;
-    const C_TILT = 7.2;
-    const EPS = 0.015;
+    // Slow-motion weighted pendulum constants for smooth, lingering settle on 60/90/120Hz displays
+    const G_OVER_L = 14;
+    const C_STRAP = 2.6;
+    const K_LAG = 18;
+    const C_LAG = 3.8;
+    const K_TILT = 15;
+    const C_TILT = 5.2;
+    const EPS = 0.012;
 
     const step = (now: number) => {
       if (disposed) return;
-      const dt = p.lastTime ? Math.min(0.032, (now - p.lastTime) / 1000) : 0.016;
+      // Clamp dt for tab switches / dropped frames while keeping 120Hz crisp
+      const dt = p.lastTime ? Math.min(0.032, Math.max(0.004, (now - p.lastTime) / 1000)) : 0.016;
       p.lastTime = now;
 
-      // True nonlinear pendulum gravity restoring torque: - (g/L) * sin(angle - target)
+      // Nonlinear pendulum restoring torque: -(g/L) * sin(angle - target)
       const diffRad = ((p.strapZ - p.targetStrapZ) * Math.PI) / 180;
       const restoringDeg = -G_OVER_L * (Math.sin(diffRad) * (180 / Math.PI));
       const accStrap = restoringDeg - C_STRAP * p.velStrapZ;
       p.velStrapZ += accStrap * dt;
       p.strapZ = clamp(p.strapZ + p.velStrapZ * dt, MAX_STRAP_DEG);
 
-      // Secondary swivel lag: card trails strap momentum around the chrome swivel collar
-      const lagTarget = clamp(-p.velStrapZ * 0.15, MAX_LAG_DEG);
+      // Secondary swivel lag around the chrome collar
+      const lagTarget = clamp(-p.velStrapZ * 0.16, MAX_LAG_DEG);
       const accLag = -K_LAG * (p.cardLagZ - lagTarget) - C_LAG * p.velLagZ;
       p.velLagZ += accLag * dt;
       p.cardLagZ = clamp(p.cardLagZ + p.velLagZ * dt, MAX_LAG_DEG);
@@ -127,16 +144,8 @@ export function usePendulumPhysics(enabled = true) {
         p.velY = 0;
       }
 
-      // 3D side-shift parallax for the rear clip arm visible inside the punch slot
-      const backHookShiftX = clamp(p.tiltY * 0.65 - p.cardLagZ * 0.9, 3.6);
-
-      setState({
-        strapZ: Number(p.strapZ.toFixed(3)),
-        cardLagZ: Number(p.cardLagZ.toFixed(3)),
-        tiltX: Number(p.tiltX.toFixed(3)),
-        tiltY: Number(p.tiltY.toFixed(3)),
-        backHookShiftX: Number(backHookShiftX.toFixed(2)),
-      });
+      const backHookShiftX = clamp(p.tiltY * 0.62 - p.cardLagZ * 0.85, 3.6);
+      applyTransforms(p.strapZ, p.cardLagZ, p.tiltX, p.tiltY, backHookShiftX);
 
       if (settled) {
         running = false;
@@ -154,41 +163,71 @@ export function usePendulumPhysics(enabled = true) {
     };
     wakeRef.current = wake;
 
-    // Real-world gravity direction from DeviceOrientation (fallback / smooth portrait angle)
+    // Low-pass smoothed Android/mobile orientation listener
     const handleOrientation = (e: DeviceOrientationEvent) => {
       if (e.gamma == null || e.beta == null) return;
-      const radGamma = (clamp(e.gamma, 45) * Math.PI) / 180;
-      const radBeta = (clamp(e.beta - 50, 35) * Math.PI) / 180;
-      p.targetStrapZ = -Math.sin(radGamma) * (MAX_STRAP_DEG * 1.15);
-      p.targetY = Math.sin(radGamma) * MAX_TILT_DEG;
-      p.targetX = -Math.sin(radBeta) * (MAX_TILT_DEG * 0.9);
+      const g = clamp(e.gamma, 45);
+      const b = Math.max(15, Math.min(85, e.beta));
+
+      // Ignore tiny sensor micro-jitter
+      if (Math.abs(g - p.smoothGamma) < 0.6 && Math.abs(b - p.smoothBeta) < 0.6) {
+        return;
+      }
+
+      const alpha = 0.22;
+      p.smoothGamma += (g - p.smoothGamma) * alpha;
+      p.smoothBeta += (b - p.smoothBeta) * alpha;
+
+      const radGamma = (p.smoothGamma * Math.PI) / 180;
+      const radBeta = (clamp(p.smoothBeta - 50, 35) * Math.PI) / 180;
+
+      p.targetStrapZ = clamp(-Math.sin(radGamma) * (MAX_STRAP_DEG * 1.15), MAX_STRAP_DEG);
+      p.targetY = clamp(Math.sin(radGamma) * MAX_TILT_DEG, MAX_TILT_DEG);
+      p.targetX = clamp(-Math.sin(radBeta) * (MAX_TILT_DEG * 0.9), MAX_TILT_DEG);
       wake();
     };
 
-    // Real-world accelerometer gravity + lateral inertia kick when moving/tilting phone in hand!
+    // Low-pass filtered lateral inertia kick when moving phone in hand
+    let smoothAccX = 0;
     const handleMotion = (e: DeviceMotionEvent) => {
       let changed = false;
       const acc = e.acceleration;
-      if (acc && acc.x != null && Math.abs(acc.x) > 0.15) {
-        const impulse = clamp(-acc.x * 1.8, 12);
-        p.velStrapZ = clamp(p.velStrapZ + impulse * 0.22, 22);
-        changed = true;
+      if (acc && acc.x != null) {
+        smoothAccX += (acc.x - smoothAccX) * 0.25;
+        if (Math.abs(smoothAccX) > 0.35) {
+          const impulse = clamp(-smoothAccX * 1.5, 10);
+          p.velStrapZ = clamp(p.velStrapZ + impulse * 0.18, 20);
+          changed = true;
+        }
       }
       const g = e.accelerationIncludingGravity;
       if (g && g.x != null && g.y != null) {
         const gMag = Math.hypot(g.x, g.y);
-        if (gMag > 2.5) {
+        if (gMag > 3.0) {
           const gravityAngleRad = Math.atan2(g.x, -g.y);
           const deg = (gravityAngleRad * 180) / Math.PI;
-          p.targetStrapZ = clamp(deg * 0.16, MAX_STRAP_DEG);
-          changed = true;
+          const nextTarget = clamp(deg * 0.16, MAX_STRAP_DEG);
+          if (Math.abs(nextTarget - p.targetStrapZ) > 0.2) {
+            p.targetStrapZ += (nextTarget - p.targetStrapZ) * 0.2;
+            changed = true;
+          }
         }
       }
       if (changed) wake();
     };
 
-    window.addEventListener('deviceorientation', handleOrientation, true);
-    window.addEventListener('devicemotion', handleMotion, true);
+    const handleMotionPref = (ev: MediaQueryListEvent) => {
+      reducedMotionRef.current = ev.matches;
+      if (ev.matches) {
+        cancelAnimationFrame(rafId);
+        running = false;
+        resetVisuals();
+      }
+    };
+
+    mq.addEventListener('change', handleMotionPref);
+    window.addEventListener('deviceorientation', handleOrientation, { passive: true });
+    window.addEventListener('devicemotion', handleMotion, { passive: true });
     wake();
 
     return () => {
@@ -196,28 +235,29 @@ export function usePendulumPhysics(enabled = true) {
       running = false;
       wakeRef.current = () => {};
       cancelAnimationFrame(rafId);
-      window.removeEventListener('deviceorientation', handleOrientation, true);
-      window.removeEventListener('devicemotion', handleMotion, true);
+      mq.removeEventListener('change', handleMotionPref);
+      window.removeEventListener('deviceorientation', handleOrientation);
+      window.removeEventListener('devicemotion', handleMotion);
     };
   }, [enabled]);
 
   const lastPointer = useRef<{ x: number; t: number } | null>(null);
 
   const onPointerMove = (e: PointerEvent<HTMLElement>) => {
-    if (!enabled) return;
+    if (!enabled || reducedMotionRef.current) return;
     const p = phys.current;
     const rect = e.currentTarget.getBoundingClientRect();
     const dx = (e.clientX - rect.left) / rect.width - 0.5;
     const dy = (e.clientY - rect.top) / rect.height - 0.5;
-    p.targetY = clamp(dx * MAX_TILT_DEG * 1.6, MAX_TILT_DEG);
-    p.targetX = clamp(-dy * MAX_TILT_DEG * 1.2, MAX_TILT_DEG);
-    p.targetStrapZ = clamp(-dx * MAX_STRAP_DEG * 0.9, MAX_STRAP_DEG);
+    p.targetY = clamp(dx * MAX_TILT_DEG * 1.5, MAX_TILT_DEG);
+    p.targetX = clamp(-dy * MAX_TILT_DEG * 1.15, MAX_TILT_DEG);
+    p.targetStrapZ = clamp(-dx * MAX_STRAP_DEG * 0.85, MAX_STRAP_DEG);
 
     const now = performance.now();
     if (lastPointer.current) {
       const dt = Math.max(8, now - lastPointer.current.t);
       const vx = (e.clientX - lastPointer.current.x) / dt;
-      p.velStrapZ = clamp(p.velStrapZ - vx * 12, 16);
+      p.velStrapZ = clamp(p.velStrapZ - vx * 6, 10);
     }
     lastPointer.current = { x: e.clientX, t: now };
     wakeRef.current();
@@ -233,35 +273,17 @@ export function usePendulumPhysics(enabled = true) {
   };
 
   const flick = (dir = 1) => {
-    if (!enabled) return;
+    if (!enabled || reducedMotionRef.current) return;
     const p = phys.current;
-    p.velStrapZ = clamp(p.velStrapZ + dir * 13, 18);
-    p.velLagZ = clamp(p.velLagZ - dir * 5, 10);
+    p.velStrapZ = clamp(p.velStrapZ + dir * 7, 11);
+    p.velLagZ = clamp(p.velLagZ - dir * 2.8, 7);
     wakeRef.current();
   };
 
-  /** Unified outer wrapper: moves the STRAP + RIVET + D-RING + SWIVEL + CARD together from y=0 */
-  const assemblyStyle = enabled
-    ? {
-        transform: `rotateZ(${state.strapZ}deg)`,
-        transformOrigin: '50% 0%',
-        willChange: 'transform',
-      }
-    : undefined;
-
-  /** Secondary card motion around the swivel barrel (tightly clamped so hook stays seated in slot) */
-  const cardStyle = enabled
-    ? {
-        transform: `perspective(1000px) rotateZ(${state.cardLagZ}deg) rotateX(${state.tiltX}deg) rotateY(${state.tiltY}deg)`,
-        transformOrigin: '50% -32px',
-        willChange: 'transform',
-      }
-    : undefined;
-
   return {
-    state,
-    assemblyStyle,
-    cardStyle,
+    assemblyRef,
+    cardRef,
+    backHookRef,
     onPointerMove,
     onPointerLeave,
     flick,

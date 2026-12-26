@@ -162,6 +162,104 @@ function cleanVCardValue(raw?: string): string {
   return (raw ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
 
+export interface SocialValidationResult {
+  valid: boolean;
+  /** Normalized handle (username/slug) when valid, or undefined when empty */
+  value?: string;
+  /** Error message when invalid */
+  error?: string;
+}
+
+/**
+ * Accepts either a plain username (with or without leading @) OR a full URL
+ * for GitHub, X/Twitter, or LinkedIn. Rejects malformed values or wrong domains.
+ */
+export function normalizeSocialInput(
+  platform: 'github' | 'x' | 'linkedin',
+  raw?: string
+): SocialValidationResult {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return { valid: true, value: undefined };
+
+  const label = platform === 'github' ? 'GitHub' : platform === 'x' ? 'X' : 'LinkedIn';
+  const looksLikeUrl =
+    /^https?:\/\//i.test(trimmed) ||
+    /^(?:www\.)?(?:github\.com|x\.com|twitter\.com|linkedin\.com)\//i.test(trimmed) ||
+    trimmed.includes('://') ||
+    trimmed.includes('.');
+
+  if (looksLikeUrl) {
+    const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+      const parsed = new URL(withProto);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { valid: false, error: `Invalid ${label} URL.` };
+      }
+      const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+      const parts = parsed.pathname.split('/').filter(Boolean);
+
+      if (platform === 'github') {
+        if (host !== 'github.com' || parts.length === 0) {
+          return { valid: false, error: 'Enter a valid GitHub username or github.com URL.' };
+        }
+        const user = parts[0];
+        if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(user)) {
+          return { valid: false, error: 'Invalid GitHub username in URL.' };
+        }
+        return { valid: true, value: user };
+      }
+
+      if (platform === 'x') {
+        if ((host !== 'x.com' && host !== 'twitter.com') || parts.length === 0) {
+          return { valid: false, error: 'Enter a valid X handle or x.com URL.' };
+        }
+        const user = parts[0].replace(/^@+/, '');
+        if (!/^[a-zA-Z0-9_]{1,15}$/.test(user)) {
+          return { valid: false, error: 'Invalid X handle in URL.' };
+        }
+        return { valid: true, value: user };
+      }
+
+      // linkedin
+      if (host !== 'linkedin.com' || parts.length === 0) {
+        return { valid: false, error: 'Enter a valid LinkedIn username or linkedin.com URL.' };
+      }
+      const slug = (parts[0] === 'in' || parts[0] === 'company') ? parts[1] : parts[0];
+      if (!slug || !/^[a-zA-Z0-9][a-zA-Z0-9_%-]{0,99}$/.test(slug)) {
+        return { valid: false, error: 'Invalid LinkedIn profile URL.' };
+      }
+      return { valid: true, value: slug };
+    } catch {
+      return { valid: false, error: `Invalid ${label} username or URL.` };
+    }
+  }
+
+  // Plain username / handle
+  const handle = trimmed.replace(/^@+/, '').trim();
+  if (!handle) {
+    return { valid: false, error: `Invalid ${label} username.` };
+  }
+
+  if (platform === 'github') {
+    if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?$/.test(handle)) {
+      return { valid: false, error: 'Invalid GitHub username (letters, numbers, hyphens).' };
+    }
+    return { valid: true, value: handle };
+  }
+
+  if (platform === 'x') {
+    if (!/^[a-zA-Z0-9_]{1,15}$/.test(handle)) {
+      return { valid: false, error: 'Invalid X handle (1–15 letters, numbers, or _).' };
+    }
+    return { valid: true, value: handle };
+  }
+
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_%-]{1,99}$/.test(handle)) {
+    return { valid: false, error: 'Invalid LinkedIn handle or URL.' };
+  }
+  return { valid: true, value: handle };
+}
+
 export function formatSocialUrl(platform: 'github' | 'x' | 'linkedin', raw?: string): string | undefined {
   if (!raw) return undefined;
   const trimmed = raw.trim();
@@ -245,6 +343,8 @@ const BackupEventSchema = z.object({
   title: z.string().min(1).max(160),
   description: z.string().max(1000).optional(),
   tags: z.array(z.string().max(40)).max(20).optional(),
+  canonicalKey: z.string().max(240).optional(),
+  externalIds: z.array(z.string().max(120)).max(50).optional(),
   cardOverride: z
     .object({
       headline: z.string().max(160).optional(),

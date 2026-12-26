@@ -8,9 +8,9 @@
     "dev:host": "vite --host --port 5173",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "preview:host": "vite preview --host --port 4173",
+    "preview:host": "vite preview --host --port 5173",
     "test": "node --test tests/core.test.ts",
-    "test:android": "adb reverse tcp:4173 tcp:4173 && vite preview --host --port 4173",
+    "test:android": "adb reverse tcp:5173 tcp:5173 && vite preview --host --port 5173",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
