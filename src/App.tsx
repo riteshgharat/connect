@@ -31,6 +31,7 @@ import { CustomizeDrawer } from './components/CustomizeDrawer';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { Preloader } from './components/Preloader';
 import { pushAppNotification } from './lib/notifications';
+import { vibrateQrLock } from './lib/haptics';
 import { usePwaUpdate } from './lib/usePwaUpdate';
 
 const QrScannerModal = lazy(() =>
@@ -101,6 +102,7 @@ export function App() {
         } catch {
           // ignore storage quota errors
         }
+        vibrateQrLock();
         setIncomingDrop({ payload: parsed, mode: 'qr', expectedHandshakeId: parsed.hs });
         window.history.replaceState(null, '', window.location.pathname);
       }
@@ -218,6 +220,35 @@ export function App() {
       shareMode: 'qr',
       followedUp: false,
       createdAt: Date.now(),
+    });
+  };
+
+  const handleQueueIncoming = async (p: DropPayload, handshakeId: string) => {
+    if (p.e) {
+      await upsertSyncedEvent(p.e);
+    }
+    const existing = await db.connections.where('handshakeId').equals(handshakeId).first();
+    if (existing?.handshakeStatus === 'mutual') return;
+
+    const eventId = scanContext?.event?.id || p.e?.id || activeEvent?.id || 'evt-general';
+    const eventTitle = scanContext?.event?.title || p.e?.title || activeEvent?.title || 'Event';
+    await db.connections.put({
+      id: existing?.id || `conn-hs-${handshakeId}`,
+      eventId,
+      eventTitle,
+      peerSid: p.sid,
+      handshakeId,
+      handshakeStatus: existing?.handshakeStatus ?? 'pending_mine',
+      direction: existing?.direction ?? 'received',
+      name: p.n,
+      headline: p.h,
+      portfolioUrl: p.u,
+      socials: payloadToSocials(p.s),
+      skills: p.t || [],
+      note: existing?.note || '',
+      shareMode: incomingDrop?.mode ?? 'qr',
+      followedUp: existing?.followedUp ?? false,
+      createdAt: existing?.createdAt ?? Date.now(),
     });
   };
 
@@ -535,6 +566,7 @@ export function App() {
           shareMode={incomingDrop?.mode ?? 'qr'}
           expectedHandshakeId={incomingDrop?.expectedHandshakeId}
           onClose={() => setIncomingDrop(null)}
+          onQueueIncoming={handleQueueIncoming}
           onSaveAndReciprocate={handleSaveMutualDrop}
         />
 

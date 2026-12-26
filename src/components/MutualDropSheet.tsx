@@ -21,6 +21,8 @@ import {
   maskName,
   type DropPayload,
 } from '../lib/validation';
+import { useWakeLock } from '../lib/useWakeLock';
+import { vibrateNfcDone } from '../lib/haptics';
 import { TicketButton } from './ui/TicketButton';
 import { InfoTooltip } from './ui/InfoTooltip';
 
@@ -32,6 +34,7 @@ interface MutualDropSheetProps {
   shareMode: 'qr' | 'nfc';
   expectedHandshakeId?: string;
   onClose: () => void;
+  onQueueIncoming?: (payload: DropPayload, handshakeId: string) => Promise<void>;
   onSaveAndReciprocate: (note: string, quickTags: string[], handshakeId: string) => Promise<void>;
 }
 
@@ -45,6 +48,7 @@ export function MutualDropSheet({
   shareMode,
   expectedHandshakeId,
   onClose,
+  onQueueIncoming,
   onSaveAndReciprocate,
 }: MutualDropSheetProps) {
   const [note, setNote] = useState('');
@@ -52,17 +56,55 @@ export function MutualDropSheet({
   const [unlocked, setUnlocked] = useState(false);
   const [returnQr, setReturnQr] = useState('');
 
+  useWakeLock(Boolean(incoming));
+
   useEffect(() => {
     setNote('');
     setSelectedTopics([]);
-    // If this incoming QR already has ack=true matching an initiated handshake, unlock right away!
-    const autoUnlocked = Boolean(incoming?.ack && expectedHandshakeId && incoming.hs === expectedHandshakeId);
-    setUnlocked(autoUnlocked);
-    setReturnQr('');
-    if (autoUnlocked && incoming) {
-      const hs = incoming.hs || expectedHandshakeId || generateHandshakeId();
-      onSaveAndReciprocate('', [], hs).catch(() => {});
+    if (!incoming) {
+      setUnlocked(false);
+      setReturnQr('');
+      return;
     }
+
+    const hs = incoming.hs || expectedHandshakeId || generateHandshakeId();
+    // If this incoming QR already has ack=true matching an initiated handshake, unlock right away!
+    const autoUnlocked = Boolean(incoming.ack && expectedHandshakeId && incoming.hs === expectedHandshakeId);
+    setUnlocked(autoUnlocked);
+
+    // Immediately generate Person B's Return QR so Person A can scan back with zero taps.
+    let cancelled = false;
+    const token = encodeDropPayload(
+      myProfile,
+      sessionId,
+      activeEvent
+        ? {
+            id: activeEvent.id,
+            title: activeEvent.title,
+            desc: activeEvent.description,
+            v: activeEvent.venue,
+            tags: activeEvent.tags,
+          }
+        : incoming.e,
+      { hs, ack: true }
+    );
+    QRCode.toDataURL(buildDropUrl(token), { width: 208, margin: 1 })
+      .then((qr) => {
+        if (!cancelled) setReturnQr(qr);
+      })
+      .catch(() => {});
+
+    if (autoUnlocked) {
+      vibrateNfcDone();
+      onSaveAndReciprocate('', [], hs).catch(() => {});
+    } else if (onQueueIncoming) {
+      // Queue incoming pass locally right away so it is never lost while switching to Return QR
+      onQueueIncoming(incoming, hs).catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [incoming?.sid, incoming?.hs, expectedHandshakeId]);
 
@@ -77,24 +119,8 @@ export function MutualDropSheet({
 
   const handleReciprocateAndUnlock = async () => {
     await onSaveAndReciprocate(note.trim(), selectedTopics, effectiveHs);
+    vibrateNfcDone();
     setUnlocked(true);
-    const token = encodeDropPayload(
-      myProfile,
-      sessionId,
-      activeEvent
-        ? {
-            id: activeEvent.id,
-            title: activeEvent.title,
-            desc: activeEvent.description,
-            v: activeEvent.venue,
-            tags: activeEvent.tags,
-          }
-        : incoming.e,
-      { hs: effectiveHs, ack: true }
-    );
-    const url = buildDropUrl(token);
-    const qr = await QRCode.toDataURL(url, { width: 192, margin: 1 });
-    setReturnQr(qr);
   };
 
   return (
@@ -131,15 +157,37 @@ export function MutualDropSheet({
 
         {!unlocked ? (
           <>
-            {/* Masked Preview — Details hidden until user shares back */}
-            <div className="rounded-2xl bg-white/85 text-[#141413] border border-black/10 p-4 space-y-2 text-center">
-              <div className="w-11 h-11 rounded-full bg-amber-500/15 border border-amber-600/30 mx-auto flex items-center justify-center">
-                <Lock className="w-5 h-5 text-amber-700" />
+            {/* Instant Return QR for frictionless double-scan */}
+            {returnQr && (
+              <div className="rounded-2xl bg-white text-[#141413] border border-black/10 p-3.5 text-center space-y-2">
+                <p className="font-mono-tech text-[10px] uppercase tracking-wider text-[#1D4ED8]">
+                  Contact queued · Show this to scan back
+                </p>
+                <div className="inline-block p-1.5 bg-white rounded-xl border border-black/10">
+                  <img src={returnQr} alt="Your Return QR code" className="w-40 h-40 block" />
+                </div>
+                <p className="text-xs text-[#57534E]">
+                  Let <strong className="text-[#141413]">{maskName(incoming.n)}</strong> scan this right away, then unlock details below.
+                </p>
               </div>
-              <h2 className="font-display text-2xl leading-tight">{maskName(incoming.n)}</h2>
-              <p className="font-mono-tech text-[10px] text-[#57534E]">
-                {shareMode.toUpperCase()} · {effectiveHs.slice(-8)}
-              </p>
+            )}
+
+            {/* Masked Preview — Details hidden until user shares back */}
+            <div className="rounded-2xl bg-white/85 text-[#141413] border border-black/10 px-4 py-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-amber-500/15 border border-amber-600/30 flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4 text-amber-700" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-xl leading-tight truncate">{maskName(incoming.n)}</h2>
+                  <p className="font-mono-tech text-[10px] text-[#57534E]">
+                    {shareMode.toUpperCase()} · {effectiveHs.slice(-8)}
+                  </p>
+                </div>
+              </div>
+              <span className="font-mono-tech text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-800 shrink-0">
+                Queued
+              </span>
             </div>
 
             {/* Quick 10s Context Note before unlocking */}
