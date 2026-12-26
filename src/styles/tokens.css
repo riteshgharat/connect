@@ -1,0 +1,43 @@
+:root {
+  --ft-paper: #F7F4EE;
+  --ft-cream: #EFECE4;
+  --ft-ink: #141413;
+  --ft-muted: #57534E;
+  --ft-cobalt: #1D4ED8;
+  --ft-vermilion: #E14B32;
+  --ft-border: rgba(20, 20, 19, 0.14);
+
+  --ft-font-display: 'Instrument Serif', Georgia, serif;
+  --ft-font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --ft-font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+[data-card-theme='obsidian'] {
+  --ft-bg: #0B0D10;
+  --ft-surface: #151921;
+  --ft-surface-raised: #1D2330;
+  --ft-fg: #F3F5F7;
+  --ft-fg-muted: #A3ACB9;
+  --ft-line: rgba(255, 255, 255, 0.14);
+  --ft-card-bg: rgba(21, 25, 33, 0.90);
+  --ft-card-fg: #F3F5F7;
+  --ft-card-muted: #A3ACB9;
+  --ft-card-border: rgba(255, 255, 255, 0.16);
+  --ft-card-accent: #60A5FA;
+  --ft-card-pill-bg: rgba(255, 255, 255, 0.09);
+}
+
+[data-card-theme='paper'] {
+  --ft-bg: #F7F4EE;
+  --ft-surface: #EFECE4;
+  --ft-surface-raised: #FFFFFF;
+  --ft-fg: #141413;
+  --ft-fg-muted: #57534E;
+  --ft-line: rgba(20, 20, 19, 0.12);
+  --ft-card-bg: #EFECE4;
+  --ft-card-fg: #141413;
+  --ft-card-muted: #57534E;
+  --ft-card-border: rgba(20, 20, 19, 0.14);
+  --ft-card-accent: #1D4ED8;
+  --ft-card-pill-bg: rgba(20, 20, 19, 0.05);
+}
