@@ -200,6 +200,26 @@ export function connectionToVCard(c: Connection): string {
   return lines.join('\r\n');
 }
 
+export function profileToVCard(profile: UserProfile, eventTitle?: string): string {
+  const portfolio = sanitizeExternalUrl(profile.portfolioUrl);
+  const noteParts = [
+    eventTitle ? `Shared via Connect at ${cleanVCardValue(eventTitle)}` : 'Shared via Connect',
+    profile.interests.length > 0 ? `Tags: ${profile.interests.map(cleanVCardValue).join(', ')}` : '',
+  ].filter(Boolean);
+  const lines = [
+    'BEGIN:VCARD',
+    'VERSION:3.0',
+    `FN:${cleanVCardValue(profile.name)}`,
+    profile.headline ? `TITLE:${cleanVCardValue(profile.headline)}` : '',
+    portfolio ? `URL:${cleanVCardValue(portfolio)}` : '',
+    profile.socials.email ? `EMAIL:${cleanVCardValue(profile.socials.email)}` : '',
+    profile.socials.whatsapp ? `TEL:${cleanVCardValue(profile.socials.whatsapp)}` : '',
+    `NOTE:${noteParts.join(' · ')}`,
+    'END:VCARD',
+  ].filter(Boolean);
+  return lines.join('\r\n');
+}
+
 const SocialLinksSchema = z.object({
   github: z.string().max(160).optional(),
   x: z.string().max(160).optional(),

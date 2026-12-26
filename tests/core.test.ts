@@ -7,6 +7,7 @@ import {
   formatSocialUrl,
   maskName,
   parseBackupJson,
+  profileToVCard,
   sanitizeExternalUrl,
 } from '../src/lib/validation.ts';
 
@@ -103,6 +104,28 @@ describe('connectionToVCard', () => {
     assert.equal(lines.filter((l) => l.startsWith('FN:')).length, 1);
     assert.equal(lines.filter((l) => l.startsWith('URL:')).length, 1);
     assert.equal(lines.filter((l) => l.startsWith('ORG:')).length, 0);
+  });
+
+  it('builds a clean vCard from a user profile for Web Share', () => {
+    const vcard = profileToVCard(
+      {
+        id: 'me',
+        name: 'Ritesh\r\nORG:Injected',
+        headline: 'Builder',
+        bio: '',
+        portfolioUrl: 'javascript:alert(1)',
+        socials: { email: 'me@example.com' },
+        interests: ['AI', 'NFC'],
+        updatedAt: 1,
+      },
+      'Builders Meetup'
+    );
+    const lines = vcard.split('\r\n');
+    assert.ok(lines.includes('BEGIN:VCARD'));
+    assert.ok(lines.includes('END:VCARD'));
+    assert.equal(lines.filter((l) => l.startsWith('ORG:')).length, 0);
+    assert.equal(lines.filter((l) => l.startsWith('URL:')).length, 0);
+    assert.ok(lines.some((l) => l.startsWith('NOTE:Shared via Connect at Builders Meetup')));
   });
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { CheckCircle2, MapPin, Nfc, QrCode, ShieldCheck, X } from 'lucide-react';
+import { CheckCircle2, MapPin, Nfc, QrCode, Share2, ShieldCheck, X } from 'lucide-react';
 import { resolveProfileForEvent, type ConnectEvent, type UserProfile } from '../db/database';
 import {
   buildDropUrl,
@@ -12,6 +12,9 @@ import {
 import { TicketButton } from './ui/TicketButton';
 import { InfoTooltip } from './ui/InfoTooltip';
 import { useCardTilt } from '../lib/useCardTilt';
+import { useWakeLock } from '../lib/useWakeLock';
+import { vibrateNfcDone } from '../lib/haptics';
+import { shareProfileVCard } from '../lib/shareCard';
 
 interface EventConnectModalProps {
   event: ConnectEvent | null;
@@ -39,7 +42,10 @@ export function EventConnectModal({
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [nfcSupported] = useState(() => typeof window !== 'undefined' && 'NDEFReader' in window);
   const [nfcStatus, setNfcStatus] = useState<string | null>(null);
+  const [shareStatus, setShareStatus] = useState<string | null>(null);
   const [nfcBusy, setNfcBusy] = useState(false);
+
+  useWakeLock(Boolean(event));
   const [sentLabel, setSentLabel] = useState('');
   const [pendingLogged, setPendingLogged] = useState(false);
   const nfcAbortRef = useRef<AbortController | null>(null);
@@ -111,11 +117,26 @@ export function EventConnectModal({
       const ndef = new window.NDEFReader();
       setNfcStatus('Hold phones together to transmit...');
       await ndef.write({ records: [{ recordType: 'url', data: shareUrl }] });
+      vibrateNfcDone();
       setNfcStatus('Pass sent via NFC!');
     } catch {
       setNfcStatus('NFC unavailable — use QR.');
     } finally {
       setNfcBusy(false);
+    }
+  };
+
+  const handleShareVcf = async () => {
+    const res = await shareProfileVCard(effectiveProfile, event);
+    if (res === 'shared') {
+      setShareStatus('Contact card shared.');
+    } else if (res === 'downloaded') {
+      setShareStatus('Saved .vcf contact card.');
+    } else if (res === 'error') {
+      setShareStatus('Could not share card right now.');
+    }
+    if (res !== 'cancelled') {
+      setTimeout(() => setShareStatus(null), 2200);
     }
   };
 
@@ -138,6 +159,7 @@ export function EventConnectModal({
           const parsed = decodeDropInput(text);
           if (parsed) {
             stopNfcScan();
+            vibrateNfcDone();
             setNfcStatus('NFC pass received!');
             setNfcBusy(false);
             onNfcReceived(parsed, handshakeId, event);
@@ -293,6 +315,23 @@ export function EventConnectModal({
 
           {nfcStatus && (
             <p className="text-center font-mono-tech text-[11px] text-[#1D4ED8]">{nfcStatus}</p>
+          )}
+
+          <button
+            type="button"
+            onClick={handleShareVcf}
+            style={{
+              backgroundColor: 'var(--ft-card-pill-bg)',
+              borderColor: 'var(--ft-card-border)',
+              color: 'var(--ft-card-fg)',
+            }}
+            className="w-full h-9 px-3 rounded-xl border text-xs font-mono-tech flex items-center justify-center gap-1.5 hover:opacity-90 active:scale-[0.98] transition"
+          >
+            <Share2 className="w-3.5 h-3.5 text-[#1D4ED8]" />
+            Share via AirDrop / Quick Share
+          </button>
+          {shareStatus && (
+            <p className="text-center font-mono-tech text-[10px] text-emerald-600">{shareStatus}</p>
           )}
 
           <div className="pt-1">

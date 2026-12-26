@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import { Camera, ImagePlus, X } from 'lucide-react';
 import { decodeDropInput, type DropPayload } from '../lib/validation';
+import { useWakeLock } from '../lib/useWakeLock';
+import { vibrateQrLock } from '../lib/haptics';
 
 interface QrScannerModalProps {
   open: boolean;
@@ -14,6 +16,7 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const onDecodedRef = useRef(onDecoded);
   onDecodedRef.current = onDecoded;
+  useWakeLock(open);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
   const [decodingImage, setDecodingImage] = useState(false);
@@ -64,6 +67,7 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
                 const parsed = decodeDropInput(code.data);
                 if (parsed) {
                   stopped = true;
+                  vibrateQrLock();
                   onDecodedRef.current(parsed);
                   return;
                 }
@@ -153,6 +157,7 @@ export function QrScannerModal({ open, onClose, onDecoded }: QrScannerModalProps
         setImageError('QR code is not a valid Connect pass.');
         return;
       }
+      vibrateQrLock();
       onDecoded(parsed);
     } catch {
       setImageError('Could not read that image. Try another QR screenshot.');
