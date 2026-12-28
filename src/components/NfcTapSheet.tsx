@@ -329,7 +329,7 @@ export function NfcTapSheet({
                     width="36"
                     height="58"
                     rx="7"
-                    fill={lit ? 'var(--ft-surface-raised)' : 'transparent'}
+                    fill={lit ? 'var(--ft-bg)' : 'transparent'}
                     stroke={strokeAccent}
                     strokeWidth={lit ? 2.4 : 1.6}
                     strokeDasharray={lit ? 'none' : '4 3.5'}
@@ -368,17 +368,18 @@ export function NfcTapSheet({
                 <circle cx="0" cy="30" r="4" fill={strokeAccent} />
                 <circle cx="62" cy="30" r="4" fill={strokeAccent} />
 
-                {/* Phone body */}
+                {/* Phone body (opaque paper/bg fill so it pops cleanly over the blob) */}
                 <rect
                   x="1"
                   y="0"
                   width="60"
                   height="92"
                   rx="13"
-                  fill="var(--ft-surface-raised)"
+                  fill="var(--ft-bg)"
                   stroke={strokeAccent}
                   strokeWidth="3.2"
                   strokeDasharray={isUnsupported ? '6 4' : 'none'}
+                  style={{ filter: 'drop-shadow(0 6px 12px rgba(0,0,0,0.12))' }}
                 />
 
                 {/* Top speaker bar */}
@@ -558,7 +559,7 @@ export function NfcTapSheet({
 
         {/* Demo preview controls (only visible when launched from Test UI — styled to match app theme) */}
         {simulateMode && (
-          <div className="grid grid-cols-3 gap-2 mt-4">
+          <div className="grid grid-cols-2 gap-2 mt-4">
             <button
               type="button"
               onClick={() => {
@@ -595,21 +596,6 @@ export function NfcTapSheet({
               className="h-9 rounded-xl border text-xs font-medium hover:brightness-95 active:scale-[0.99] transition"
             >
               Receive
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setReceivedConn(null);
-                setPhase('error');
-              }}
-              style={{
-                backgroundColor: 'var(--ft-warning-bg)',
-                borderColor: 'var(--ft-warning-border)',
-                color: 'var(--ft-warning)',
-              }}
-              className="h-9 rounded-xl border text-xs font-medium hover:brightness-95 active:scale-[0.99] transition"
-            >
-              Error
             </button>
           </div>
         )}
