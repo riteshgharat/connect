@@ -70,6 +70,7 @@ export function NfcTapSheet({
   const [mouthOpen, setMouthOpen] = useState(true);
   const [hasWritten, setHasWritten] = useState(false);
   const [receivedConn, setReceivedConn] = useState<Connection | null>(null);
+  const [activeAction, setActiveAction] = useState<'send' | 'receive' | null>(null);
 
   const onDecodedRef = useRef(onDecoded);
   onDecodedRef.current = onDecoded;
@@ -83,6 +84,7 @@ export function NfcTapSheet({
     sessionAbortRef.current = null;
     cleanupListenersRef.current?.();
     cleanupListenersRef.current = null;
+    setActiveAction(null);
   };
 
   // Cycle the playful peer phone highlight & O-mouth/smile animation while open.
@@ -104,6 +106,7 @@ export function NfcTapSheet({
     setPhase('searching');
     setHasWritten(false);
     setReceivedConn(null);
+    setActiveAction(null);
     setActivePeer(0);
     setMouthOpen(true);
 
@@ -137,6 +140,7 @@ export function NfcTapSheet({
     stopActiveSession();
     const ac = new AbortController();
     sessionAbortRef.current = ac;
+    setActiveAction('send');
     setPhase('searching');
     try {
       const ndef = new NdefCtor();
@@ -145,6 +149,7 @@ export function NfcTapSheet({
         { signal: ac.signal }
       );
       if (ac.signal.aborted) return;
+      setActiveAction(null);
       setHasWritten(true);
       setPhase('sent_listening');
       setMouthOpen(false);
@@ -152,7 +157,7 @@ export function NfcTapSheet({
     } catch (err) {
       if (ac.signal.aborted) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
-      ac.abort();
+      stopActiveSession();
       setPhase('error');
     }
   };
@@ -177,11 +182,13 @@ export function NfcTapSheet({
     stopActiveSession();
     const ac = new AbortController();
     sessionAbortRef.current = ac;
+    setActiveAction('receive');
     setPhase('searching');
     let ndef: NdefReaderLike;
     try {
       ndef = new NdefCtor();
     } catch {
+      stopActiveSession();
       setPhase('error');
       return;
     }
@@ -205,11 +212,13 @@ export function NfcTapSheet({
           return;
         }
       }
+      stopActiveSession();
       setPhase('error');
     };
 
     const onReadingError = () => {
       if (ac.signal.aborted) return;
+      stopActiveSession();
       setPhase('error');
     };
 
@@ -241,18 +250,26 @@ export function NfcTapSheet({
           ? 'NFC not supported'
           : phase === 'error'
             ? 'NFC error'
-            : 'Looking for phones';
+            : activeAction === 'send'
+              ? 'Ready to send'
+              : activeAction === 'receive'
+                ? 'Listening for tap'
+                : 'Looking for phones';
 
   const subheading =
     phase === 'received'
-      ? 'Opening their Connect card to unlock…'
+      ? 'Saved to your Connections vault  tap View below.'
       : phase === 'sent_listening'
-        ? 'Hold close so their card comes back in the same tap.'
+        ? 'Card sent! Tap Receive to get their card back.'
         : phase === 'unsupported'
           ? 'This browser or device does not support Web NFC. Share with QR instead.'
           : phase === 'error'
             ? 'Enable NFC on Android Chrome, or share with QR instead.'
-            : 'Hold two phones close to transmit & receive in one tap.';
+            : activeAction === 'send'
+              ? 'Hold phones close to transmit your Connect card.'
+              : activeAction === 'receive'
+                ? 'Hold near their phone or NFC tag to receive.'
+                : 'Tap Send to share your card or Receive to grab theirs.';
 
   const isUnsupported = phase === 'unsupported';
   const isError = phase === 'error';
@@ -532,7 +549,7 @@ export function NfcTapSheet({
           </p>
         </div>
 
-        {/* Minimal received connection card (integrated right in NFC sheet — no QR step) */}
+        {/* Minimal received connection card (integrated right in NFC sheet  no QR step) */}
         {phase === 'received' && receivedConn && (
           <button
             type="button"
@@ -579,27 +596,33 @@ export function NfcTapSheet({
           <div className="grid grid-cols-2 gap-2.5 mt-4">
             <button
               type="button"
+              disabled={activeAction === 'send'}
               onClick={() => void handleSend()}
               style={{
                 backgroundColor: 'var(--ft-surface-raised)',
                 borderColor: hasWritten ? 'var(--ft-success-border)' : 'var(--ft-line)',
                 color: hasWritten ? 'var(--ft-success)' : 'var(--ft-fg)',
               }}
-              className="h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition"
+              className="h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition disabled:opacity-70"
             >
-              {hasWritten ? '✓ Sent' : '↑ Send'}
+              {activeAction === 'send' ? 'Hold to send…' : hasWritten ? '✓ Sent' : '↑ Send'}
             </button>
             <button
               type="button"
+              disabled={activeAction === 'receive'}
               onClick={() => void handleReceive()}
               style={{
                 backgroundColor: 'var(--ft-accent)',
                 borderColor: 'var(--ft-accent)',
                 color: 'var(--ft-bg)',
               }}
-              className="h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition"
+              className="h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition disabled:opacity-70"
             >
-              {phase === 'received' ? '✓ Received' : '↓ Receive'}
+              {activeAction === 'receive'
+                ? 'Waiting for tap…'
+                : phase === 'received'
+                  ? '✓ Received'
+                  : '↓ Receive'}
             </button>
           </div>
         )}

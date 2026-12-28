@@ -2,7 +2,7 @@
 
 **Zero-signup, offline-first peer-to-peer event networking PWA.**
 
-Connect lets you carry a hanging, die-cut profile card on your phone, exchange contact passes face-to-face over QR codes or Android Web NFC (Beta), import calendar invites (`.ics`), prevent duplicate events across devices, and explore everyone you met in a draggable, collision-free connection graph — with all data stored locally in IndexedDB.
+Connect lets you carry a hanging, die-cut profile card on your phone, exchange contact passes face-to-face over QR codes or Android Web NFC (Beta), import calendar invites (`.ics`), prevent duplicate events across devices, and explore everyone you met in a draggable, collision-free connection graph  with all data stored locally in IndexedDB.
 
 ## Screenshots
 
@@ -16,7 +16,7 @@ Connect lets you carry a hanging, die-cut profile card on your phone, exchange c
 
 ## Key Features
 
-- **Unified QR & Animated Web NFC (Beta):** Both QR codes and Android Chrome Web NFC share the exact same compact `#drop=` URL containing a deterministic event hash (`e-xxxxxxxxxx`, dual FNV-1a base36). On supported Android devices, the animated **NFC · Beta** bottom sheet (`NfcTapSheet.tsx`) runs single-tap transmit (`ndef.write`) and receive (`ndef.scan`) with clean `AbortController` teardown and a one-tap QR fallback.
+- **Unified QR & Animated Web NFC (Beta):** Both QR codes and Android Chrome Web NFC share the exact same compact `#drop=` URL containing a deterministic event hash (`e-xxxxxxxxxx`, dual FNV-1a base36). On supported Android devices, the animated **NFC · Beta** bottom sheet (`NfcTapSheet.tsx`) provides dedicated **`↑ Send`** (`ndef.write`) and **`↓ Receive`** (`ndef.scan`) buttons with live progress feedback (`Hold to send…` / `Waiting for tap…`), repeat-meeting history preservation, clean `AbortController` teardown (including on invalid tags), and a one-tap QR fallback.
 - **High-Resolution 1:1 QR Scanner:** Requests up to `1920×1920` rear camera with graceful fallbacks, continuous autofocus/exposure/white balance, torch toggle, and a strict container-query **1:1 square** viewfinder that never clips the upload button. Decodes using hardware `BarcodeDetector` interleaved with multi-pass `jsQR` (`inversionAttempts: 'attemptBoth'`) for dense or inverted QR codes.
 - **Instant Return QR, Same-Tab Invites & Fresh Handshakes:** Scanning someone's QR vibrates briefly, queues them locally as pending, and shows your Return QR immediately. Handles both cold `#drop=` launches and same-tab `hashchange` updates, rotates `handshakeId` after each session, and keeps the screen awake with Screen Wake Lock.
 - **Events, `.ics` Import & Direct Connections:** Works with any event URL (not Luma-only), supports start/end date-times, parses RFC 5545 `.ics` files (including `TZID`, folded lines, and all-day events), and registers PWA `file_handlers` + Android `share_target` so `.ics` invites open straight in Connect. People met without an active event land in the **Direct Connection** bucket with one-tap **Move** / **Move all** actions and repeat-meeting history (`meetings[]`).
@@ -90,7 +90,7 @@ src/
     haptics.ts                # Safe navigator.vibrate helpers
   components/
     FieldTicketPass.tsx       # Die-cut hanging pass card, unified QR & Tap NFC Beta action
-    NfcTapSheet.tsx           # Animated single-tap NFC transmit & receive sheet (Beta)
+    NfcTapSheet.tsx           # Animated Send/Receive NFC sheet (Beta)
     QrScannerModal.tsx        # High-res 1:1 camera scanner & multi-pass image upload
     MutualDropSheet.tsx       # Instant Return QR, event matcher & mutual unlock flow
     NetworkGraphView.tsx      # Draggable, collision-free d3-force graph with saved layout
@@ -112,7 +112,7 @@ tests/
 ## Git Branching Strategy
 
 - **`main`** Stable baseline PWA.
-- **`dev`** Clean integration branch (production code, offline/bg-sw, 1:1 QR scanner, draggable graph, NFC Beta sheet, audit fixes, docs & screenshots — **no** test demo UI files).
+- **`dev`** Clean integration branch (production code, offline/bg-sw, 1:1 QR scanner, draggable graph, NFC Beta sheet, audit fixes, docs & screenshots  **no** test demo UI files).
 - **`test/live-demo-ui`** Local-only testing branch adding `TestDemoPanel.tsx` and `mockData.ts` (demo profiles, scenarios, NFC preview controls).
 - **`feat/audio-transfer-alpha`** Isolated experimental branch for lazy-loaded `ggwave` data-over-sound transfer.
 

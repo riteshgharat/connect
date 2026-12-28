@@ -1068,30 +1068,63 @@ export function App() {
               payload,
               handshakeId
             );
-            const recordId = existingMatch?.connection.id || `conn-${Date.now()}`;
+            const existing = existingMatch?.connection;
+            const preserveExistingEvent = existing?.handshakeStatus === 'mutual';
+            const finalEventId = preserveExistingEvent && existing ? existing.eventId : eventId;
+            const finalEventTitle =
+              preserveExistingEvent && existing ? existing.eventTitle : eventTitle;
+
+            const now = Date.now();
+            const prevMeetings: ConnectionMeeting[] = existing?.meetings
+              ? [...existing.meetings]
+              : existing
+                ? [
+                    {
+                      eventId: existing.eventId,
+                      eventTitle: existing.eventTitle,
+                      note: existing.note || undefined,
+                      shareMode: existing.shareMode,
+                      metAt: existing.createdAt,
+                    },
+                  ]
+                : [];
+            if (!prevMeetings.some((m) => m.eventId === eventId)) {
+              prevMeetings.push({
+                eventId,
+                eventTitle,
+                shareMode: 'nfc',
+                metAt: now,
+              });
+            }
+
+            const recordId = existing?.id || `conn-${now}`;
             const saved: Connection = {
               id: recordId,
-              eventId,
-              eventTitle,
-              peerSid: payload.sid || existingMatch?.connection.peerSid,
-              handshakeId,
+              eventId: finalEventId,
+              eventTitle: finalEventTitle,
+              meetings: prevMeetings,
+              peerSid: payload.sid || existing?.peerSid,
+              handshakeId:
+                preserveExistingEvent && existing?.handshakeId
+                  ? existing.handshakeId
+                  : handshakeId,
               handshakeStatus: 'mutual',
               direction: 'both',
-              name: payload.n.trim() || existingMatch?.connection.name || 'Unknown',
-              headline: payload.h?.trim() || existingMatch?.connection.headline || '',
-              portfolioUrl: sanitizeExternalUrl(payload.u) || existingMatch?.connection.portfolioUrl,
+              name: payload.n.trim() || existing?.name || 'Unknown',
+              headline: payload.h?.trim() || existing?.headline || '',
+              portfolioUrl: sanitizeExternalUrl(payload.u) || existing?.portfolioUrl,
               socials: {
-                ...(existingMatch?.connection.socials ?? {}),
+                ...(existing?.socials ?? {}),
                 ...payloadToSocials(payload.s),
               },
               skills: Array.from(
-                new Set([...(existingMatch?.connection.skills ?? []), ...(payload.t ?? [])])
+                new Set([...(existing?.skills ?? []), ...(payload.t ?? [])])
               ).slice(0, 10),
-              note: existingMatch?.connection.note || '',
+              note: existing?.note || '',
               shareMode: 'nfc',
-              followedUp: existingMatch?.connection.followedUp ?? false,
-              createdAt: existingMatch?.connection.createdAt ?? Date.now(),
-              unlockedAt: Date.now(),
+              followedUp: existing?.followedUp ?? false,
+              createdAt: existing?.createdAt ?? now,
+              unlockedAt: now,
             };
             await db.connections.put(saved);
             if (!profile && tempProfile) {
