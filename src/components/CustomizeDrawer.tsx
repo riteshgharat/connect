@@ -856,6 +856,12 @@ export function CustomizeDrawer({
                   from this device.
                 </p>
               </div>
+              <p
+                style={{ color: 'var(--ft-fg-muted)' }}
+                className="text-center font-mono-tech text-[10px] opacity-70 pt-1"
+              >
+                Connect v{__APP_VERSION__} · Built {__BUILD_DATE__}
+              </p>
             </div>
           </form>
         )}

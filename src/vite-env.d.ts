@@ -13,6 +13,9 @@ interface LaunchQueue {
   setConsumer: (consumer: (launchParams: LaunchParams) => void | Promise<void>) => void;
 }
 
+declare const __APP_VERSION__: string;
+declare const __BUILD_DATE__: string;
+
 interface Window {
   launchQueue?: LaunchQueue;
 }
