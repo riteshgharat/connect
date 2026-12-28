@@ -1,6 +1,18 @@
-# Connect
+<p align="center">
+  <img src="public/icon.svg" alt="Connect logo" width="84" height="84" />
+</p>
 
-**Zero-signup, offline-first peer-to-peer event networking PWA.**
+<h1 align="center">Connect</h1>
+
+<p align="center">
+  <strong>Zero-signup, offline-first peer-to-peer event networking PWA.</strong>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.2.0-1D4ED8?style=flat-square" alt="Version 0.2.0" />
+  <img src="https://img.shields.io/badge/PWA-offline--first-059669?style=flat-square" alt="Offline-first PWA" />
+  <img src="https://img.shields.io/badge/tests-45%20passing-059669?style=flat-square" alt="45 tests passing" />
+</p>
 
 Connect lets you carry a hanging, die-cut profile card on your phone, exchange contact passes face-to-face over QR codes or Android Web NFC (Beta), import calendar invites (`.ics`), prevent duplicate events across devices, and explore everyone you met in a draggable, collision-free connection graph  with all data stored locally in IndexedDB.
 
@@ -54,7 +66,7 @@ npm run dev
 | `npm run preview:host` | Serve built `dist/` on local network (port `5173`, real SW & offline) |
 | `npm run test:android` | Forward port `5173` via `adb reverse` and serve preview for USB-connected Android testing |
 
-> **Testing note:** Service workers, offline caching, `bg-sw.js`, and live updates only run in a **built** bundle (`npm run build` + `npm run preview:host` or HTTPS deployment), not in `vite dev`. Web NFC, Camera, and Screen Wake Lock require HTTPS or `localhost` via `adb reverse`.
+> **Deployment note:** `public/_headers` (Cloudflare Pages / Netlify) and `vercel.json` (Vercel) are included so `/sw.js`, `/bg-sw.js`, `/share-target-sw.js`, and `/version.json` are always served with `Cache-Control: no-cache, no-store, must-revalidate`.
 
 ## Project Structure
 
