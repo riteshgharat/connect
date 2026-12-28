@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
-import { ArrowLeft, Check, Download, ExternalLink, Network } from 'lucide-react';
+import { ArrowLeft, Check, ExternalLink, Network } from 'lucide-react';
 import { db, type ConnectEvent, type Connection } from '../db/database';
-import { connectionToVCard } from '../lib/validation';
+import { downloadConnectionVcf, sanitizeExternalUrl } from '../lib/validation';
+import { connectionBelongsToEvent } from '../lib/eventMatch';
+import { computeEventWrapSummary } from '../lib/eventWrap';
 
 interface EventWrappedViewProps {
   event: ConnectEvent;
@@ -17,111 +19,27 @@ export function EventWrappedView({
   onViewInGraph,
 }: EventWrappedViewProps) {
   const eventConns = useMemo(
-    () => connections.filter((c) => c.eventId === event.id).sort((a, b) => b.createdAt - a.createdAt),
+    () =>
+      connections
+        .filter((c) => connectionBelongsToEvent(c, event.id))
+        .sort((a, b) => b.createdAt - a.createdAt),
     [connections, event.id]
   );
 
-  const topSkills = useMemo(() => {
-    const counts = new Map<string, number>();
-    eventConns.forEach((c) => c.skills.forEach((s) => counts.set(s, (counts.get(s) || 0) + 1)));
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([k]) => k);
-  }, [eventConns]);
+  const { topSkills } = useMemo(
+    () => computeEventWrapSummary(connections, event.id, event.wrappedAt ?? 0),
+    [connections, event.id, event.wrappedAt]
+  );
 
-  const safeSlug = (raw: string, fallback: string) =>
-    raw
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || fallback;
-
-  const exportWrappedPng = () => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1080;
-    canvas.height = 1920;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const appEl = document.getElementById('app') || document.documentElement;
-    const cs = getComputedStyle(appEl);
-    const bg = cs.getPropertyValue('--ft-bg').trim() || '#F7F4EE';
-    const surface = cs.getPropertyValue('--ft-surface-opaque').trim() || '#EFECE4';
-    const fg = cs.getPropertyValue('--ft-fg').trim() || '#141413';
-    const fgMuted = cs.getPropertyValue('--ft-fg-muted').trim() || '#57534E';
-    const accent = cs.getPropertyValue('--ft-accent').trim() || '#1D4ED8';
-    const line = cs.getPropertyValue('--ft-line').trim() || 'rgba(20, 20, 19, 0.2)';
-
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, 1080, 1920);
-
-    // Subtle dot pattern
-    ctx.fillStyle = accent;
-    ctx.globalAlpha = 0.14;
-    for (let x = 40; x < 1080; x += 48) {
-      for (let y = 40; y < 1920; y += 48) {
-        ctx.beginPath();
-        ctx.arc(x, y, 3, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    ctx.globalAlpha = 1;
-
-    // Ticket Card
-    ctx.fillStyle = surface;
-    ctx.strokeStyle = line;
-    ctx.lineWidth = 4;
-    ctx.fillRect(80, 160, 920, 1580);
-    ctx.strokeRect(80, 160, 920, 1580);
-
-    ctx.fillStyle = accent;
-    ctx.font = '600 32px monospace';
-    ctx.fillText('CONNECT · EVENT WRAPPED', 140, 260);
-
-    ctx.fillStyle = fg;
-    ctx.font = 'bold 76px Georgia, serif';
-    ctx.fillText(event.title.slice(0, 24), 140, 370);
-
-    ctx.font = 'bold 210px Georgia, serif';
-    ctx.fillStyle = accent;
-    ctx.fillText(String(eventConns.length), 140, 620);
-    ctx.font = '500 36px sans-serif';
-    ctx.fillStyle = fgMuted;
-    ctx.fillText('Builders Met & Connected', 140, 680);
-
-    ctx.fillStyle = fg;
-    ctx.font = '500 34px monospace';
-    ctx.fillText(`TOP SKILLS: ${topSkills.join(', ') || 'General'}`, 140, 800);
-    const followedCount = eventConns.filter((c) => c.followedUp).length;
-    ctx.fillText(`FOLLOWED UP: ${followedCount}/${eventConns.length}`, 140, 860);
-
-    ctx.font = '600 36px sans-serif';
-    ctx.fillText('PEOPLE YOU MET:', 140, 980);
-    eventConns.slice(0, 6).forEach((c, idx) => {
-      const y = 1060 + idx * 95;
-      ctx.fillStyle = fg;
-      ctx.font = '600 34px sans-serif';
-      ctx.fillText(`• ${c.name}`, 140, y);
-      ctx.fillStyle = fgMuted;
-      ctx.font = '400 26px sans-serif';
-      ctx.fillText(c.headline.slice(0, 44), 170, y + 36);
-    });
-
-    const a = document.createElement('a');
-    a.href = canvas.toDataURL('image/png');
-    a.download = `${safeSlug(event.title, 'event')}-wrapped.png`;
-    a.click();
-  };
-
-  const downloadVcf = (c: Connection) => {
-    const blob = new Blob([connectionToVCard(c)], { type: 'text/vcard' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${safeSlug(c.name, 'contact')}.vcf`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const downloadVcf = downloadConnectionVcf;
+  const generatedLabel = event.wrappedAt
+    ? new Intl.DateTimeFormat(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(event.wrappedAt)
+    : null;
 
   return (
     <div
@@ -140,28 +58,18 @@ export function EventWrappedView({
             <ArrowLeft className="w-4 h-4" /> Events
           </button>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onViewInGraph(event.id)}
-              style={{
-                backgroundColor: 'var(--ft-surface)',
-                borderColor: 'var(--ft-line)',
-                color: 'var(--ft-fg)',
-              }}
-              className="px-2.5 py-1.5 rounded-full border text-xs font-mono-tech inline-flex items-center gap-1"
-            >
-              <Network className="w-3.5 h-3.5" style={{ color: 'var(--ft-accent)' }} /> View in Graph
-            </button>
-            <button
-              type="button"
-              onClick={exportWrappedPng}
-              style={{ backgroundColor: 'var(--ft-accent)', color: 'var(--ft-bg)' }}
-              className="px-2.5 py-1.5 rounded-full text-xs font-mono-tech inline-flex items-center gap-1 hover:brightness-95 transition"
-            >
-              <Download className="w-3.5 h-3.5" /> 9:16 PNG
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onViewInGraph(event.id)}
+            style={{
+              backgroundColor: 'var(--ft-surface)',
+              borderColor: 'var(--ft-line)',
+              color: 'var(--ft-fg)',
+            }}
+            className="px-2.5 py-1.5 rounded-full border text-xs font-mono-tech inline-flex items-center gap-1"
+          >
+            <Network className="w-3.5 h-3.5" style={{ color: 'var(--ft-accent)' }} /> View in Graph
+          </button>
         </div>
 
         {/* Wrapped Hero */}
@@ -181,6 +89,22 @@ export function EventWrappedView({
             </p>
             <h1 className="font-display text-3xl leading-tight mt-0.5">{event.title}</h1>
             <p style={{ color: 'var(--ft-fg-muted)' }} className="text-xs">{event.venue}</p>
+            {generatedLabel && (
+              <p
+                style={{ color: 'var(--ft-fg-muted)' }}
+                className="font-mono-tech text-[10px] uppercase tracking-wider mt-1.5"
+              >
+                Wrapped generated · {generatedLabel}
+              </p>
+            )}
+            {!generatedLabel && event.status === 'past' && (
+              <p
+                style={{ color: 'var(--ft-fg-muted)' }}
+                className="font-mono-tech text-[10px] uppercase tracking-wider mt-1.5"
+              >
+                Preparing Wrapped…
+              </p>
+            )}
           </div>
 
           <div className="flex items-baseline gap-3">
@@ -275,9 +199,9 @@ export function EventWrappedView({
               )}
 
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                {c.portfolioUrl && (
+                {sanitizeExternalUrl(c.portfolioUrl) && (
                   <a
-                    href={c.portfolioUrl}
+                    href={sanitizeExternalUrl(c.portfolioUrl)}
                     target="_blank"
                     rel="noreferrer"
                     style={{ color: 'var(--ft-accent)' }}

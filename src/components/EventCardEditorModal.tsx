@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import { db, type ConnectEvent } from '../db/database';
+import { computeEventStatus, db, type ConnectEvent } from '../db/database';
 import { mergeUniqueTags } from '../lib/useTagChips';
+import { buildCanonicalEventKey, computeEventHash } from '../lib/eventMatch';
+import { sanitizeExternalUrl } from '../lib/validation';
+import { fromDateTimeLocalValue, toDateTimeLocalValue } from '../lib/ics';
+import { SheetGrabber, useExpandableSheet } from './ui/ExpandableSheet';
 
 const MAX_EVENT_TAGS = 8;
 
@@ -14,13 +18,20 @@ export function EventCardEditorModal({ event, onClose }: EventCardEditorModalPro
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [venue, setVenue] = useState('');
+  const [eventUrl, setEventUrl] = useState('');
+  const [startInput, setStartInput] = useState('');
+  const [endInput, setEndInput] = useState('');
   const [eventTagsInput, setEventTagsInput] = useState('');
+  const drag = useExpandableSheet({ open: Boolean(event), onClose });
 
   useEffect(() => {
     if (!event) return;
     setTitle(event.title);
     setDescription(event.description ?? '');
     setVenue(event.venue === 'TBD' ? '' : event.venue ?? '');
+    setEventUrl(event.eventUrl ?? event.lumaUrl ?? '');
+    setStartInput(toDateTimeLocalValue(event.startAt));
+    setEndInput(toDateTimeLocalValue(event.endAt));
     setEventTagsInput((event.tags ?? []).join(', '));
   }, [event]);
 
@@ -30,11 +41,25 @@ export function EventCardEditorModal({ event, onClose }: EventCardEditorModalPro
     e.preventDefault();
     const cleanTitle = title.trim();
     if (!cleanTitle) return;
+    const cleanUrl = sanitizeExternalUrl(eventUrl);
+    const startAt = fromDateTimeLocalValue(startInput) ?? event.startAt;
+    const rawEnd = fromDateTimeLocalValue(endInput);
+    const endAt = rawEnd && rawEnd >= startAt ? rawEnd : startAt + 2 * 3600_000;
+    const nextStatus = computeEventStatus(startAt, endAt, Date.now());
 
     await db.events.update(event.id, {
       title: cleanTitle,
       description: description.trim(),
       venue: venue.trim() || 'TBD',
+      eventUrl: cleanUrl,
+      lumaUrl: undefined,
+      startAt,
+      endAt,
+      status: nextStatus,
+      // Moving an event into the past immediately releases the active card.
+      isActivePass: nextStatus === 'past' ? false : event.isActivePass,
+      canonicalKey: buildCanonicalEventKey(cleanTitle, startAt, cleanUrl),
+      eventHash: computeEventHash(cleanTitle, startAt, cleanUrl),
       tags: mergeUniqueTags([], eventTagsInput, MAX_EVENT_TAGS),
     });
     onClose();
@@ -49,14 +74,19 @@ export function EventCardEditorModal({ event, onClose }: EventCardEditorModalPro
   return (
     <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center animate-ft-backdrop">
       <div
+        ref={drag.sheetRef}
         style={{
+          ...drag.panelStyle,
           backgroundColor: 'var(--ft-sheet-bg)',
           color: 'var(--ft-fg)',
           borderColor: 'var(--ft-line)',
         }}
-        className="liquid-sheet w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl p-5 space-y-4 max-h-[90dvh] overflow-y-auto animate-ft-sheet-up"
+        className="liquid-sheet relative w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl px-5 pb-5 pt-6 space-y-4 max-h-[90dvh] overflow-y-auto animate-ft-sheet-up"
       >
-        <div className="flex items-start justify-between gap-2">
+        <SheetGrabber drag={drag} />
+        <div
+          className="flex items-start justify-between gap-2 touch-none select-none"
+        >
           <div>
             <p
               style={{ color: 'var(--ft-accent)' }}
@@ -95,6 +125,40 @@ export function EventCardEditorModal({ event, onClose }: EventCardEditorModalPro
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label
+                style={{ color: 'var(--ft-fg-muted)' }}
+                className="block font-mono-tech text-[10px] uppercase tracking-wider mb-1"
+              >
+                Starts
+              </label>
+              <input
+                type="datetime-local"
+                value={startInput}
+                onChange={(e) => setStartInput(e.target.value)}
+                style={inputStyle}
+                className="w-full h-10 px-2.5 rounded-xl border text-xs font-mono-tech"
+              />
+            </div>
+            <div>
+              <label
+                style={{ color: 'var(--ft-fg-muted)' }}
+                className="block font-mono-tech text-[10px] uppercase tracking-wider mb-1"
+              >
+                Ends
+              </label>
+              <input
+                type="datetime-local"
+                value={endInput}
+                min={startInput}
+                onChange={(e) => setEndInput(e.target.value)}
+                style={inputStyle}
+                className="w-full h-10 px-2.5 rounded-xl border text-xs font-mono-tech"
+              />
+            </div>
+          </div>
+
           <div>
             <label
               style={{ color: 'var(--ft-fg-muted)' }}
@@ -124,6 +188,23 @@ export function EventCardEditorModal({ event, onClose }: EventCardEditorModalPro
               value={venue}
               onChange={(e) => setVenue(e.target.value)}
               placeholder="e.g. Main Hall, Downtown"
+              style={inputStyle}
+              className="w-full h-10 px-3 rounded-xl border text-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              style={{ color: 'var(--ft-fg-muted)' }}
+              className="block font-mono-tech text-[10px] uppercase tracking-wider mb-1"
+            >
+              Event URL (optional)
+            </label>
+            <input
+              type="url"
+              value={eventUrl}
+              onChange={(e) => setEventUrl(e.target.value)}
+              placeholder="https://event-site.com/..."
               style={inputStyle}
               className="w-full h-10 px-3 rounded-xl border text-sm"
             />

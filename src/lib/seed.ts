@@ -1,6 +1,8 @@
 import { syncEventLifecycles } from '../db/database';
+import { ensureDatabaseIntegrity } from '../db/migrations';
 
 export async function ensureInitialData(): Promise<void> {
-  // Start completely empty for first-time users (zero fake profile/events/connections).
+  // Run non-destructive forward migrations & backfill defaults before syncing lifecycles.
+  await ensureDatabaseIntegrity();
   await syncEventLifecycles();
 }

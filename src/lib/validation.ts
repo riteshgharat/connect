@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import LZString from 'lz-string';
 import type { ConnectEvent, Connection, SocialLinks, UserProfile } from '../db/database';
+import { computeEventHash } from './eventMatch.ts';
 
 export function sanitizeExternalUrl(raw?: string): string | undefined {
   if (!raw) return undefined;
@@ -68,6 +69,9 @@ export const DropPayloadSchema = z.object({
       desc: z.string().max(220).optional(),
       v: z.string().max(100).optional(),
       tags: z.array(z.string().max(28)).max(6).optional(),
+      startAt: z.number().finite().optional(),
+      endAt: z.number().finite().optional(),
+      url: z.string().max(240).optional(),
     })
     .optional(),
 });
@@ -81,41 +85,70 @@ export function generateHandshakeId(): string {
 export interface DropEventContext {
   id: string;
   title: string;
+  eventHash?: string;
   desc?: string;
   v?: string;
   tags?: string[];
+  startAt?: number;
+  endAt?: number;
+  url?: string;
 }
 
 export function encodeDropPayload(
   profile: UserProfile,
   sessionId: string,
   activeEvent?: DropEventContext,
-  handshake?: { hs?: string; ack?: boolean }
+  handshake?: { hs?: string; ack?: boolean },
+  options?: { compact?: boolean }
 ): string {
+  const compact = Boolean(options?.compact);
+  const cleanSocials = {
+    gh: profile.socials.github?.trim() ? profile.socials.github.trim().slice(0, 60) : undefined,
+    x: profile.socials.x?.trim() ? profile.socials.x.trim().slice(0, 60) : undefined,
+    li: profile.socials.linkedin?.trim() ? profile.socials.linkedin.trim().slice(0, 120) : undefined,
+    em: profile.socials.email?.trim() ? profile.socials.email.trim().slice(0, 120) : undefined,
+    wa: profile.socials.whatsapp?.trim() ? profile.socials.whatsapp.trim().slice(0, 40) : undefined,
+  };
+  const hasSocials = Object.values(cleanSocials).some(Boolean);
+
+  const sanitizedEventUrl = activeEvent ? sanitizeExternalUrl(activeEvent.url) : undefined;
+  const resolvedEventHash = activeEvent
+    ? activeEvent.eventHash ||
+      (activeEvent.id.startsWith('e-')
+        ? activeEvent.id
+        : computeEventHash(activeEvent.title, activeEvent.startAt ?? Date.now(), sanitizedEventUrl))
+    : undefined;
+
   const payload: DropPayload = {
     v: 1,
     sid: sessionId.slice(0, 64),
     hs: handshake?.hs?.slice(0, 64),
     ack: handshake?.ack || undefined,
     n: profile.name.slice(0, 80),
-    h: profile.headline.slice(0, 120),
+    h: profile.headline.slice(0, compact ? 80 : 120),
     u: sanitizeExternalUrl(profile.portfolioUrl),
-    s: {
-      gh: profile.socials.github?.slice(0, 60),
-      x: profile.socials.x?.slice(0, 60),
-      li: profile.socials.linkedin?.slice(0, 120),
-      em: profile.socials.email?.slice(0, 120),
-      wa: profile.socials.whatsapp?.slice(0, 40),
-    },
-    t: profile.interests.slice(0, 10),
+    s: hasSocials ? cleanSocials : undefined,
+    t: profile.interests.slice(0, compact ? 5 : 10),
     e: activeEvent
-      ? {
-          id: activeEvent.id.slice(0, 80),
-          title: activeEvent.title.slice(0, 120),
-          desc: activeEvent.desc?.trim() ? activeEvent.desc.trim().slice(0, 220) : undefined,
-          v: activeEvent.v?.trim() ? activeEvent.v.trim().slice(0, 100) : undefined,
-          tags: activeEvent.tags && activeEvent.tags.length > 0 ? activeEvent.tags.slice(0, 6) : undefined,
-        }
+      ? compact
+        ? {
+            // Compact QR mode: deterministic event hash + short title only (zero desc/venue/tags/url/dates).
+            id: (resolvedEventHash || activeEvent.id).slice(0, 80),
+            title: activeEvent.title.slice(0, 48),
+          }
+        : {
+            id: (resolvedEventHash || activeEvent.id).slice(0, 80),
+            title: activeEvent.title.slice(0, 120),
+            desc: activeEvent.desc?.trim() ? activeEvent.desc.trim().slice(0, 220) : undefined,
+            v: activeEvent.v?.trim() ? activeEvent.v.trim().slice(0, 100) : undefined,
+            tags:
+              activeEvent.tags && activeEvent.tags.length > 0
+                ? activeEvent.tags.slice(0, 6)
+                : undefined,
+            startAt: activeEvent.startAt,
+            endAt: activeEvent.endAt,
+            url: sanitizedEventUrl?.slice(0, 240),
+          }
       : undefined,
   };
   return LZString.compressToEncodedURIComponent(JSON.stringify(payload));
@@ -125,9 +158,9 @@ export function decodeDropInput(rawText: string): DropPayload | null {
   try {
     let token = rawText.trim();
     if (token.includes('#drop=')) {
-      token = token.split('#drop=')[1].split('&')[0];
+      token = token.split('#drop=')[1].split('&')[0].trim().replace(/\/+$/, '');
     } else if (token.includes('drop=')) {
-      token = new URL(token).searchParams.get('drop') || token;
+      token = (new URL(token).searchParams.get('drop') || token).trim().replace(/\/+$/, '');
     }
 
     let jsonStr = LZString.decompressFromEncodedURIComponent(token);
@@ -141,6 +174,12 @@ export function decodeDropInput(rawText: string): DropPayload | null {
     return {
       ...parsed.data,
       u: sanitizeExternalUrl(parsed.data.u),
+      e: parsed.data.e
+        ? {
+            ...parsed.data.e,
+            url: sanitizeExternalUrl(parsed.data.e.url),
+          }
+        : undefined,
     };
   } catch {
     return null;
@@ -292,7 +331,7 @@ export function connectionToVCard(c: Connection): string {
     portfolio ? `URL:${cleanVCardValue(portfolio)}` : '',
     c.socials.email ? `EMAIL:${cleanVCardValue(c.socials.email)}` : '',
     c.socials.whatsapp ? `TEL:${cleanVCardValue(c.socials.whatsapp)}` : '',
-    `NOTE:Met at ${cleanVCardValue(c.eventTitle)}${c.note ? ` — ${cleanVCardValue(c.note)}` : ''}`,
+    `NOTE:Met at ${cleanVCardValue(c.eventTitle)}${c.note ? `  ${cleanVCardValue(c.note)}` : ''}`,
     'END:VCARD',
   ].filter(Boolean);
   return lines.join('\r\n');
@@ -326,6 +365,25 @@ const SocialLinksSchema = z.object({
   whatsapp: z.string().max(40).optional(),
 });
 
+export function safeSlug(raw: string, fallback: string): string {
+  return (
+    raw
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || fallback
+  );
+}
+
+export function downloadConnectionVcf(c: Connection): void {
+  const blob = new Blob([connectionToVCard(c)], { type: 'text/vcard' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeSlug(c.name, 'contact')}.vcf`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 const BackupProfileSchema = z.object({
   id: z.literal('me').default('me'),
   name: z.string().min(1).max(120),
@@ -344,6 +402,7 @@ const BackupEventSchema = z.object({
   description: z.string().max(1000).optional(),
   tags: z.array(z.string().max(40)).max(20).optional(),
   canonicalKey: z.string().max(240).optional(),
+  eventHash: z.string().max(32).optional(),
   externalIds: z.array(z.string().max(120)).max(50).optional(),
   cardOverride: z
     .object({
@@ -357,17 +416,31 @@ const BackupEventSchema = z.object({
   endAt: z.number().finite(),
   venue: z.string().max(200).default('TBD'),
   host: z.string().max(160).optional(),
+  eventUrl: z.string().max(300).optional(),
   lumaUrl: z.string().max(300).optional(),
   coverUrl: z.string().max(300).optional(),
   status: z.enum(['upcoming', 'live', 'past']).default('live'),
   isActivePass: z.boolean().default(false),
   notifyOnStart: z.boolean().default(false),
+  wrappedAt: z.number().finite().optional(),
 });
 
 const BackupConnectionSchema = z.object({
   id: z.string().min(1).max(120),
   eventId: z.string().min(1).max(120),
-  eventTitle: z.string().max(160).default('Event'),
+  eventTitle: z.string().max(160).default('Direct Connection'),
+  meetings: z
+    .array(
+      z.object({
+        eventId: z.string().min(1).max(120),
+        eventTitle: z.string().max(160),
+        note: z.string().max(1000).optional(),
+        shareMode: z.enum(['qr', 'nfc', 'radar', 'manual']).default('qr'),
+        metAt: z.number().finite(),
+      })
+    )
+    .max(50)
+    .optional(),
   peerSid: z.string().max(80).optional(),
   handshakeId: z.string().max(80).optional(),
   handshakeStatus: z.enum(['pending_theirs', 'pending_mine', 'mutual']).default('mutual'),
@@ -385,12 +458,15 @@ const BackupConnectionSchema = z.object({
 });
 
 export const BackupDumpSchema = z.object({
+  schemaVersion: z.number().int().min(1).optional(),
+  exportedAt: z.union([z.number().finite(), z.string().max(64)]).optional(),
   profile: z.array(BackupProfileSchema).max(5).optional(),
   events: z.array(BackupEventSchema).max(500).optional(),
   connections: z.array(BackupConnectionSchema).max(5000).optional(),
 });
 
 export interface SanitizedBackupDump {
+  schemaVersion?: number;
   profile?: UserProfile;
   events?: ConnectEvent[];
   connections?: Connection[];
@@ -407,22 +483,34 @@ export function parseBackupJson(rawText: string): SanitizedBackupDump | null {
           portfolioUrl: sanitizeExternalUrl(rawProfile.portfolioUrl) || '',
         }
       : undefined;
-    const events: ConnectEvent[] | undefined = parsed.data.events?.map((ev) => ({
-      ...ev,
-      lumaUrl: sanitizeExternalUrl(ev.lumaUrl),
-      coverUrl: sanitizeExternalUrl(ev.coverUrl),
-      cardOverride: ev.cardOverride
-        ? {
-            ...ev.cardOverride,
-            portfolioUrl: sanitizeExternalUrl(ev.cardOverride.portfolioUrl),
-          }
-        : undefined,
-    }));
-    const connections: Connection[] | undefined = parsed.data.connections?.map((c) => ({
-      ...c,
-      portfolioUrl: sanitizeExternalUrl(c.portfolioUrl),
-    }));
-    return { profile, events, connections };
+    const events: ConnectEvent[] | undefined = parsed.data.events?.map((ev) => {
+      const { lumaUrl: legacyUrl, ...rest } = ev;
+      return {
+        ...rest,
+        eventUrl: sanitizeExternalUrl(ev.eventUrl || legacyUrl),
+        coverUrl: sanitizeExternalUrl(ev.coverUrl),
+        cardOverride: ev.cardOverride
+          ? {
+              ...ev.cardOverride,
+              portfolioUrl: sanitizeExternalUrl(ev.cardOverride.portfolioUrl),
+            }
+          : undefined,
+      };
+    });
+    const connections: Connection[] | undefined = parsed.data.connections?.map((c) => {
+      const normalizedEventId = !c.eventId || c.eventId === 'evt-general' ? 'direct' : c.eventId;
+      const normalizedTitle =
+        normalizedEventId === 'direct' && (!c.eventTitle || c.eventTitle === 'Event')
+          ? 'Direct Connection'
+          : c.eventTitle;
+      return {
+        ...c,
+        eventId: normalizedEventId,
+        eventTitle: normalizedTitle,
+        portfolioUrl: sanitizeExternalUrl(c.portfolioUrl),
+      };
+    });
+    return { schemaVersion: parsed.data.schemaVersion, profile, events, connections };
   } catch {
     return null;
   }

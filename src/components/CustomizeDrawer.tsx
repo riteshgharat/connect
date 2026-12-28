@@ -1,22 +1,34 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Download, ImagePlus, Upload, X } from 'lucide-react';
+import { Download, ImagePlus, Trash2, Upload, X } from 'lucide-react';
 import { db, type CustomBackground, type UserProfile } from '../db/database';
+import { buildVersionedBackup, ensureDatabaseIntegrity } from '../db/migrations';
+import { clearRuntimeCaches } from '../lib/offlineCache';
 import {
   BACKGROUND_PRESETS,
-  resolveCardPalette,
+  DEFAULT_PREFS,
+  type AdaptiveCardPalette,
   type CardThemeMode,
   type UiPreferences,
 } from '../lib/prefs';
 import { normalizeSocialInput, parseBackupJson, sanitizeExternalUrl } from '../lib/validation';
 import { useTagChips } from '../lib/useTagChips';
+import { ConfirmDialog } from './ui/ConfirmDialog';
+import { SheetGrabber, useExpandableSheet } from './ui/ExpandableSheet';
 
 const MAX_PROFILE_INTERESTS = 10;
+
+function customBackgroundLabel(cb: CustomBackground, index: number): string {
+  const clean = cb.name.trim();
+  if (!clean || /^[a-f0-9]{16,}$/i.test(clean)) return `Texture ${index + 1}`;
+  return clean;
+}
 
 interface CustomizeDrawerProps {
   open: boolean;
   initialSection?: 'style' | 'profile';
   profile: UserProfile;
   prefs: UiPreferences;
+  palette: AdaptiveCardPalette;
   customBackgrounds: CustomBackground[];
   onClose: () => void;
   onUpdatePrefs: (next: UiPreferences) => void;
@@ -33,11 +45,17 @@ function measureImageIsDark(dataUrl: string): Promise<boolean> {
       if (!ctx) return resolve(false);
       ctx.drawImage(img, 0, 0, 24, 24);
       const data = ctx.getImageData(0, 0, 24, 24).data;
-      let lum = 0;
+      let weightedLum = 0;
+      let totalWeight = 0;
       for (let i = 0; i < data.length; i += 4) {
-        lum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+        const alpha = data[i + 3] / 255;
+        if (alpha <= 0.02) continue;
+        weightedLum +=
+          (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) * alpha;
+        totalWeight += alpha;
       }
-      resolve(lum / (data.length / 4) < 128);
+      // Fully transparent or empty images fall back to the light paper theme.
+      resolve(totalWeight > 0 && weightedLum / totalWeight < 128);
     };
     img.onerror = () => resolve(false);
     img.src = dataUrl;
@@ -49,11 +67,13 @@ export function CustomizeDrawer({
   initialSection = 'style',
   profile,
   prefs,
+  palette,
   customBackgrounds,
   onClose,
   onUpdatePrefs,
 }: CustomizeDrawerProps) {
   const section = initialSection;
+  const drag = useExpandableSheet({ open, onClose });
   const [name, setName] = useState(profile.name);
   const [headline, setHeadline] = useState(profile.headline);
   const [portfolioUrl, setPortfolioUrl] = useState(profile.portfolioUrl);
@@ -73,6 +93,8 @@ export function CustomizeDrawer({
   const [xHandle, setXHandle] = useState(profile.socials.x || '');
   const [linkedin, setLinkedin] = useState(profile.socials.linkedin || '');
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const stripRef = useRef<HTMLDivElement | null>(null);
   // Snapshot which background is active each time the drawer opens. The strip is
   // sorted selected-first on open, then frozen for that session so tiles never
@@ -138,6 +160,38 @@ export function CustomizeDrawer({
     onClose();
   };
 
+  const handleClearAllData = async () => {
+    if (clearing) return;
+    setClearing(true);
+    try {
+      // Wipe every local table (profile, events, connections, notifications,
+      // custom backgrounds, appState) and remove the whole IndexedDB database.
+      await Promise.race([
+        db.delete(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 1500)),
+      ]);
+    } catch {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+    }
+    await clearRuntimeCaches();
+    try {
+      window.localStorage.clear();
+    } catch {
+      // ignore
+    }
+    try {
+      window.sessionStorage.clear();
+    } catch {
+      // ignore
+    }
+    onClose();
+    window.location.reload();
+  };
+
   const handleUploadBg = async (file: File) => {
     const reader = new FileReader();
     reader.onerror = () => {
@@ -169,14 +223,30 @@ export function CustomizeDrawer({
         });
         const isDark = await measureImageIsDark(webpUrl);
         const id = `bg-${Date.now()}`;
+        // File pickers sometimes hand back opaque hash filenames; show a
+        // readable label instead while preserving descriptive names.
+        const stem = file.name
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+        const name =
+          stem && !/^[a-f0-9]{16,}$/i.test(stem)
+            ? stem.slice(0, 20)
+            : `Texture ${customBackgrounds.length + 1}`;
         await db.customBackgrounds.put({
           id,
-          name: file.name.slice(0, 24),
+          name,
           dataUrl: webpUrl,
           isDark,
           createdAt: Date.now(),
         });
-        onUpdatePrefs({ ...prefs, backgroundPreset: 'custom', customBackgroundId: id });
+        onUpdatePrefs({
+          ...prefs,
+          backgroundPreset: 'custom',
+          customBackgroundId: id,
+          autoAdaptCardTheme: true,
+          cardThemeOverride: 'auto',
+        });
       } catch {
         setSavedMsg('Failed to save background (storage may be full).');
       }
@@ -184,13 +254,30 @@ export function CustomizeDrawer({
     reader.readAsDataURL(file);
   };
 
+  const handleDeleteBg = async (id: string) => {
+    try {
+      await db.customBackgrounds.delete(id);
+    } catch {
+      setSavedMsg('Could not delete that background.');
+      return;
+    }
+    if (prefs.backgroundPreset === 'custom' && prefs.customBackgroundId === id) {
+      onUpdatePrefs({
+        ...prefs,
+        backgroundPreset: DEFAULT_PREFS.backgroundPreset,
+        customBackgroundId: undefined,
+      });
+    } else if (prefs.customBackgroundId === id) {
+      onUpdatePrefs({ ...prefs, customBackgroundId: undefined });
+    }
+  };
+
   const handleExportJson = async () => {
-    const dump = {
-      exportedAt: new Date().toISOString(),
+    const dump = buildVersionedBackup({
       profile: await db.profile.toArray(),
       events: await db.events.toArray(),
       connections: await db.connections.toArray(),
-    };
+    });
     const blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -210,6 +297,7 @@ export function CustomizeDrawer({
       if (sanitized.profile) await db.profile.put(sanitized.profile);
       if (sanitized.events?.length) await db.events.bulkPut(sanitized.events);
       if (sanitized.connections?.length) await db.connections.bulkPut(sanitized.connections);
+      await ensureDatabaseIntegrity({ force: true, preserveUnknownEvents: true });
       setSavedMsg('Backup restored!');
       setTimeout(() => setSavedMsg(null), 2200);
     } catch {
@@ -233,15 +321,20 @@ export function CustomizeDrawer({
       onClick={onClose}
     >
       <div
+        ref={drag.sheetRef}
         onClick={(e) => e.stopPropagation()}
         style={{
+          ...drag.panelStyle,
           backgroundColor: 'var(--ft-sheet-bg)',
           color: 'var(--ft-fg)',
           borderColor: 'var(--ft-line)',
         }}
-        className="liquid-sheet w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl p-5 space-y-4 max-h-[88dvh] overflow-y-auto animate-ft-sheet-up"
+        className="liquid-sheet relative w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl px-5 pb-5 pt-6 space-y-4 max-h-[88dvh] overflow-y-auto animate-ft-sheet-up"
       >
-        <div className="flex items-center justify-between">
+        <SheetGrabber drag={drag} />
+        <div
+          className="flex items-center justify-between touch-none select-none"
+        >
           <h2 className="font-display text-2xl leading-none">
             {section === 'style' ? 'Design' : 'Edit Your Info'}
           </h2>
@@ -259,7 +352,7 @@ export function CustomizeDrawer({
               >
                 Fixed Background Texture
               </p>
-              <div ref={stripRef} className="flex gap-2 overflow-x-auto pb-1">
+              <div ref={stripRef} className="flex gap-2 overflow-x-auto pb-2">
                 {orderedPresets.map((bg) => {
                   const active = prefs.backgroundPreset === bg.id;
                   return (
@@ -267,8 +360,13 @@ export function CustomizeDrawer({
                       key={bg.id}
                       type="button"
                       onClick={() => onUpdatePrefs({ ...prefs, backgroundPreset: bg.id })}
-                      style={{ borderColor: active ? 'var(--ft-accent)' : 'var(--ft-line)' }}
-                      className="w-20 shrink-0 rounded-xl overflow-hidden border-2 text-left transition"
+                      style={{
+                        outlineColor: active ? 'var(--ft-accent)' : 'var(--ft-line)',
+                        outlineStyle: 'solid',
+                        outlineWidth: 2,
+                        outlineOffset: -2,
+                      }}
+                      className="w-20 shrink-0 rounded-xl overflow-hidden text-left transition"
                     >
                       <div className="h-14 w-full" style={{ backgroundColor: 'var(--ft-bg)' }}>
                         {bg.src && (
@@ -288,29 +386,57 @@ export function CustomizeDrawer({
                   );
                 })}
 
-                {orderedCustoms.map((cb) => {
+                {orderedCustoms.map((cb, index) => {
                   const active = prefs.backgroundPreset === 'custom' && prefs.customBackgroundId === cb.id;
+                  const label = customBackgroundLabel(cb, index);
                   return (
-                    <button
-                      key={cb.id}
-                      type="button"
-                      onClick={() =>
-                        onUpdatePrefs({ ...prefs, backgroundPreset: 'custom', customBackgroundId: cb.id })
-                      }
-                      style={{ borderColor: active ? 'var(--ft-accent)' : 'var(--ft-line)' }}
-                      className="w-20 shrink-0 rounded-xl overflow-hidden border-2 text-left"
-                    >
-                      <img src={cb.dataUrl} alt={cb.name} className="h-14 w-full object-cover" />
-                      <div
+                    <div key={cb.id} className="custom-bg-tile relative w-20 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePrefs({
+                            ...prefs,
+                            backgroundPreset: 'custom',
+                            customBackgroundId: cb.id,
+                          })
+                        }
                         style={{
-                          backgroundColor: 'var(--ft-surface-raised)',
-                          color: 'var(--ft-fg)',
+                          outlineColor: active ? 'var(--ft-accent)' : 'var(--ft-line)',
+                          outlineStyle: 'solid',
+                          outlineWidth: 2,
+                          outlineOffset: -2,
                         }}
-                        className="px-1.5 py-1 text-[10px] font-mono-tech truncate"
+                        className="w-full rounded-xl overflow-hidden text-left transition"
                       >
-                        {cb.name}
-                      </div>
-                    </button>
+                        <img src={cb.dataUrl} alt={label} className="h-14 w-full object-cover" />
+                        <div
+                          style={{
+                            backgroundColor: 'var(--ft-surface-raised)',
+                            color: 'var(--ft-fg)',
+                          }}
+                          className="px-1.5 py-1 text-[10px] font-mono-tech truncate"
+                        >
+                          {label}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeleteBg(cb.id);
+                        }}
+                        aria-label={`Delete background ${label}`}
+                        title="Delete background"
+                        style={{
+                          backgroundColor: 'rgba(20, 20, 19, 0.72)',
+                          color: '#FFFFFF',
+                          borderColor: 'rgba(255, 255, 255, 0.45)',
+                        }}
+                        className="custom-bg-delete absolute top-1 right-1 h-6 w-6 rounded-full border backdrop-blur-sm flex items-center justify-center hover:!bg-[#E14B32] active:scale-95"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   );
                 })}
 
@@ -327,6 +453,7 @@ export function CustomizeDrawer({
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) handleUploadBg(f);
+                      e.target.value = '';
                     }}
                   />
                 </label>
@@ -343,11 +470,6 @@ export function CustomizeDrawer({
               <div className="grid grid-cols-2 gap-1.5 font-mono-tech text-xs">
                 {(['auto', 'paper'] as CardThemeMode[]).map((mode) => {
                   const active = prefs.cardThemeOverride === mode;
-                  const activeCustom = customBackgrounds.find((b) => b.id === prefs.customBackgroundId);
-                  const autoSwatch = resolveCardPalette(
-                    { ...prefs, cardThemeOverride: 'auto' },
-                    activeCustom?.isDark
-                  ).cardAccent;
                   return (
                     <button
                       key={mode}
@@ -362,9 +484,9 @@ export function CustomizeDrawer({
                       style={
                         active
                           ? {
-                              backgroundColor: mode === 'auto' ? autoSwatch : 'var(--ft-accent)',
-                              borderColor: mode === 'auto' ? autoSwatch : 'var(--ft-accent)',
-                              color: mode === 'auto' ? 'var(--ft-bg)' : 'var(--ft-bg)',
+                              backgroundColor: palette.cardAccent,
+                              borderColor: palette.cardAccent,
+                              color: palette.appBg,
                             }
                           : {
                               backgroundColor: 'var(--ft-surface-raised)',
@@ -389,7 +511,7 @@ export function CustomizeDrawer({
               }}
               className="flex items-center justify-between p-3 rounded-xl border text-sm"
             >
-              <span>3D Motion Tilt (Phone &amp; Pointer)</span>
+              <span>3D Motion Tilt</span>
               <input
                 type="checkbox"
                 checked={prefs.enableCardTilt}
@@ -650,49 +772,109 @@ export function CustomizeDrawer({
               Save Profile Locally
             </button>
 
-            <div
-              style={{ borderColor: 'var(--ft-line)' }}
-              className="grid grid-cols-2 gap-2 pt-2 border-t"
-            >
-              <button
-                type="button"
-                onClick={handleExportJson}
-                style={{
-                  backgroundColor: 'var(--ft-surface-raised)',
-                  borderColor: 'var(--ft-line)',
-                  color: 'var(--ft-fg)',
-                }}
-                className="h-9 rounded-xl border text-xs font-mono-tech flex items-center justify-center gap-1 hover:brightness-95 transition"
-              >
-                <Download className="w-3.5 h-3.5" /> Export JSON
-              </button>
-              <label
-                style={{
-                  backgroundColor: 'var(--ft-surface-raised)',
-                  borderColor: 'var(--ft-line)',
-                  color: 'var(--ft-fg)',
-                }}
-                className="h-9 rounded-xl border text-xs font-mono-tech flex items-center justify-center gap-1 cursor-pointer hover:brightness-95 transition"
-              >
-                <Upload className="w-3.5 h-3.5" /> Restore JSON
-                <input
-                  type="file"
-                  accept="application/json"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleImportJson(f);
-                  }}
-                />
-              </label>
-            </div>
             {savedMsg && (
               <p style={{ color: 'var(--ft-success)' }} className="text-center text-xs font-mono-tech">
                 {savedMsg}
               </p>
             )}
+
+            {/* Data & Backup */}
+            <div
+              style={{
+                backgroundColor: 'var(--ft-surface-raised)',
+                borderColor: 'var(--ft-line)',
+              }}
+              className="rounded-2xl border p-3.5 space-y-3"
+            >
+              <div className="space-y-2">
+                <p
+                  style={{ color: 'var(--ft-fg-muted)' }}
+                  className="font-mono-tech text-[10px] uppercase tracking-wider"
+                >
+                  Data &amp; Backup
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={handleExportJson}
+                    style={{
+                      backgroundColor: 'var(--ft-bg)',
+                      borderColor: 'var(--ft-line)',
+                      color: 'var(--ft-fg)',
+                    }}
+                    className="h-9 rounded-xl border text-xs font-mono-tech inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition"
+                  >
+                    <Download className="w-3.5 h-3.5" style={{ color: 'var(--ft-accent)' }} />
+                    Export JSON
+                  </button>
+                  <label
+                    style={{
+                      backgroundColor: 'var(--ft-bg)',
+                      borderColor: 'var(--ft-line)',
+                      color: 'var(--ft-fg)',
+                    }}
+                    className="h-9 rounded-xl border text-xs font-mono-tech inline-flex items-center justify-center gap-1.5 cursor-pointer hover:brightness-95 active:scale-[0.99] transition"
+                  >
+                    <Upload className="w-3.5 h-3.5" style={{ color: 'var(--ft-accent)' }} />
+                    Restore JSON
+                    <input
+                      type="file"
+                      accept="application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleImportJson(f);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div
+                style={{ borderColor: 'var(--ft-line)' }}
+                className="border-t border-dashed pt-3 space-y-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearOpen(true)}
+                  disabled={clearing}
+                  style={{
+                    backgroundColor: 'color-mix(in srgb, var(--ft-vermilion) 10%, transparent)',
+                    borderColor: 'color-mix(in srgb, var(--ft-vermilion) 32%, transparent)',
+                    color: 'var(--ft-vermilion)',
+                  }}
+                  className="w-full h-10 rounded-xl border text-sm font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition disabled:opacity-60"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  {clearing ? 'Deleting local data…' : 'Clear & Delete All Data'}
+                </button>
+                <p
+                  style={{ color: 'var(--ft-fg-muted)' }}
+                  className="text-center text-[11px] leading-relaxed px-1"
+                >
+                  Permanently erases your profile, events, connections, backgrounds and settings
+                  from this device.
+                </p>
+              </div>
+            </div>
           </form>
         )}
+      </div>
+
+      <div onClick={(e) => e.stopPropagation()}>
+        <ConfirmDialog
+          open={confirmClearOpen}
+          title="Delete all local data?"
+          message="This permanently clears your profile, events, connections, custom backgrounds, preferences and pending shares from this device. This action cannot be undone."
+          confirmLabel={clearing ? 'Deleting…' : 'Delete Everything'}
+          cancelLabel="Keep My Data"
+          onConfirm={() => {
+            void handleClearAllData();
+          }}
+          onCancel={() => {
+            if (!clearing) setConfirmClearOpen(false);
+          }}
+        />
       </div>
     </div>
   );

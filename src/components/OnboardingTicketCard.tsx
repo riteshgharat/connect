@@ -8,18 +8,21 @@ import {
   Linkedin,
   X,
 } from 'lucide-react';
-import { db } from '../db/database';
+import { db, type UserProfile } from '../db/database';
+import { saveTempProfile } from '../lib/tempProfile';
 import { normalizeSocialInput, sanitizeExternalUrl } from '../lib/validation';
 import { useTagChips } from '../lib/useTagChips';
 import { TicketButton } from './ui/TicketButton';
 
 interface OnboardingTicketCardProps {
-  onComplete: () => void;
+  /** When true (receiver opened a #drop= invite), store profile temporarily in localStorage until mutual scan commits it to IndexedDB. */
+  temporary?: boolean;
+  onComplete: (createdProfile?: UserProfile) => void;
 }
 
 const MAX_TAGS = 10;
 
-export function OnboardingTicketCard({ onComplete }: OnboardingTicketCardProps) {
+export function OnboardingTicketCard({ temporary = false, onComplete }: OnboardingTicketCardProps) {
   const [name, setName] = useState('');
   const [headline, setHeadline] = useState('');
   const [portfolioUrl, setPortfolioUrl] = useState('');
@@ -64,7 +67,7 @@ export function OnboardingTicketCard({ onComplete }: OnboardingTicketCardProps) 
     setSocialErrors(nextErrors);
 
     if (Object.keys(nextErrors).length > 0) {
-      setFormAlert('Invalid socials — enter a valid username or URL.');
+      setFormAlert('Invalid socials  enter a valid username or URL.');
       return;
     }
 
@@ -72,7 +75,7 @@ export function OnboardingTicketCard({ onComplete }: OnboardingTicketCardProps) 
 
     const finalTags = flushTags();
 
-    await db.profile.put({
+    const newProfile: UserProfile = {
       id: 'me',
       name: name.trim(),
       headline: headline.trim(),
@@ -85,8 +88,14 @@ export function OnboardingTicketCard({ onComplete }: OnboardingTicketCardProps) 
       },
       interests: finalTags,
       updatedAt: Date.now(),
-    });
-    onComplete();
+    };
+
+    if (temporary) {
+      saveTempProfile(newProfile);
+    } else {
+      await db.profile.put(newProfile);
+    }
+    onComplete(newProfile);
   };
 
   const clearFieldError = (field: 'github' | 'x' | 'linkedin') => {
@@ -235,8 +244,8 @@ export function OnboardingTicketCard({ onComplete }: OnboardingTicketCardProps) 
             />
           </div>
 
-          {/* Compact 3-column socials row (accepts username or full URL) */}
-          <div className="grid grid-cols-3 gap-1.5">
+          {/* Socials stacked vertically (accepts username or full URL) */}
+          <div className="grid grid-cols-1 gap-2">
             <div className="relative">
               <Github
                 style={{ color: 'var(--ft-fg-muted)' }}

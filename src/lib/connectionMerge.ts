@@ -1,7 +1,7 @@
 import type { Connection, SocialLinks } from '../db/database';
 import { payloadToSocials, sanitizeExternalUrl, type DropPayload } from './validation.ts';
 
-export type ExistingConnectionReason = 'handshake' | 'peer' | 'name';
+export type ExistingConnectionReason = 'handshake' | 'peer' | 'email';
 
 export interface ExistingConnectionMatch {
   connection: Connection;
@@ -20,9 +20,6 @@ export interface ConnectionMergePlan {
   patch: Partial<Connection>;
   hasNew: boolean;
 }
-
-const normalizeName = (value?: string) =>
-  (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 const normalizeValue = (value?: string) => (value ?? '').trim().toLowerCase();
 
@@ -62,14 +59,15 @@ export function findExistingConnection(
     }
   }
 
-  const name = normalizeName(payload.n);
-  if (name) {
-    const byName = connections.filter((c) => normalizeName(c.name) === name);
-    if (byName.length > 0) {
-      return { connection: pickBestConnection(byName), reason: 'name' };
+  const email = normalizeValue(payload.s?.em);
+  if (email) {
+    const byEmail = connections.filter((c) => normalizeValue(c.socials.email) === email);
+    if (byEmail.length > 0) {
+      return { connection: pickBestConnection(byEmail), reason: 'email' };
     }
   }
 
+  // Never auto-merge by bare display name alone — two different people can share a name.
   return null;
 }
 
@@ -91,7 +89,7 @@ export function planConnectionMerge(
 
   const incomingName = (payload.n ?? '').trim();
   if (incomingName) {
-    if (normalizeName(existing.name) === normalizeName(incomingName)) {
+    if (normalizeValue(existing.name).replace(/\s+/g, ' ') === normalizeValue(incomingName).replace(/\s+/g, ' ')) {
       addMatched('Name');
     } else {
       newFields.push({ key: 'name', label: 'Name', value: incomingName });

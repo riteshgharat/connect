@@ -10,6 +10,9 @@ export function vibrate(pattern: number | number[]): void {
   }
 }
 
+/** Light tactile tap for primary buttons and navigation. */
+export const vibrateTap = () => vibrate(12);
+
 /** Quick single buzz when a QR code locks on. */
 export const vibrateQrLock = () => vibrate([50]);
 
