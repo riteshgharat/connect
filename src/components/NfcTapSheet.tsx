@@ -73,8 +73,17 @@ export function NfcTapSheet({
 
   const onDecodedRef = useRef(onDecoded);
   onDecodedRef.current = onDecoded;
+  const sessionAbortRef = useRef<AbortController | null>(null);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
   const drag = useExpandableSheet({ open, onClose });
   useWakeLock(open);
+
+  const stopActiveSession = () => {
+    sessionAbortRef.current?.abort();
+    sessionAbortRef.current = null;
+    cleanupListenersRef.current?.();
+    cleanupListenersRef.current = null;
+  };
 
   // Cycle the playful peer phone highlight & O-mouth/smile animation while open.
   useEffect(() => {
@@ -86,29 +95,90 @@ export function NfcTapSheet({
     return () => window.clearInterval(stepTimer);
   }, [open, phase]);
 
-  // Real single-tap Web NFC transmit (write) + receive (scan) session.
+  // Reset state & probe NFC availability when sheet opens; abort cleanly on close.
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      stopActiveSession();
+      return;
+    }
     setPhase('searching');
     setHasWritten(false);
     setReceivedConn(null);
     setActivePeer(0);
     setMouthOpen(true);
 
-    if (simulateMode) {
-      return;
+    if (!simulateMode) {
+      const NdefCtor = (window as unknown as { NDEFReader?: new () => NdefReaderLike }).NDEFReader;
+      if (typeof NdefCtor !== 'function') {
+        setPhase('unsupported');
+      }
     }
 
+    return () => {
+      stopActiveSession();
+    };
+  }, [open, simulateMode]);
+
+  const handleSend = async () => {
+    vibrateTap();
+    setReceivedConn(null);
+    if (simulateMode) {
+      vibrateNfcDone();
+      setHasWritten(true);
+      setPhase('sent_listening');
+      setMouthOpen(false);
+      return;
+    }
     const NdefCtor = (window as unknown as { NDEFReader?: new () => NdefReaderLike }).NDEFReader;
     if (typeof NdefCtor !== 'function') {
       setPhase('unsupported');
       return;
     }
-
+    stopActiveSession();
     const ac = new AbortController();
-    let closed = false;
-    let ndef: NdefReaderLike;
+    sessionAbortRef.current = ac;
+    setPhase('searching');
+    try {
+      const ndef = new NdefCtor();
+      await ndef.write(
+        { records: [{ recordType: 'url', data: shareUrl }] },
+        { signal: ac.signal }
+      );
+      if (ac.signal.aborted) return;
+      setHasWritten(true);
+      setPhase('sent_listening');
+      setMouthOpen(false);
+      vibrateNfcDone();
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      ac.abort();
+      setPhase('error');
+    }
+  };
 
+  const handleReceive = async () => {
+    vibrateTap();
+    setReceivedConn(null);
+    if (simulateMode) {
+      vibrateNfcDone();
+      setPhase('received');
+      if (onSimulateReceive) {
+        const saved = await Promise.resolve(onSimulateReceive());
+        if (saved) setReceivedConn(saved);
+      }
+      return;
+    }
+    const NdefCtor = (window as unknown as { NDEFReader?: new () => NdefReaderLike }).NDEFReader;
+    if (typeof NdefCtor !== 'function') {
+      setPhase('unsupported');
+      return;
+    }
+    stopActiveSession();
+    const ac = new AbortController();
+    sessionAbortRef.current = ac;
+    setPhase('searching');
+    let ndef: NdefReaderLike;
     try {
       ndef = new NdefCtor();
     } catch {
@@ -117,7 +187,7 @@ export function NfcTapSheet({
     }
 
     const onReading = (ev: Event) => {
-      if (closed) return;
+      if (ac.signal.aborted) return;
       const reading = ev as NdefReadingEventLike;
       const records = reading.message?.records ?? [];
       for (const rec of records) {
@@ -126,7 +196,7 @@ export function NfcTapSheet({
         if (!raw) continue;
         const parsed = decodeDropInput(raw);
         if (parsed) {
-          closed = true;
+          stopActiveSession();
           setPhase('received');
           vibrateNfcDone();
           Promise.resolve(onDecodedRef.current(parsed)).then((saved) => {
@@ -139,49 +209,26 @@ export function NfcTapSheet({
     };
 
     const onReadingError = () => {
-      if (closed) return;
+      if (ac.signal.aborted) return;
       setPhase('error');
     };
 
     ndef.addEventListener('reading', onReading);
     ndef.addEventListener('readingerror', onReadingError);
-
-    // Start listening first so if the other phone taps first we catch their card,
-    // and write our card simultaneously so one tap exchanges both ways.
-    const startSession = async () => {
-      const scanPromise = ndef.scan({ signal: ac.signal }).catch(() => {
-        // Some devices throw if scan isn't granted yet; write still proceeds.
-      });
-
-      try {
-        await ndef.write(
-          { records: [{ recordType: 'url', data: shareUrl }] },
-          { signal: ac.signal }
-        );
-        if (closed) return;
-        setHasWritten(true);
-        setPhase('sent_listening');
-        setMouthOpen(false);
-        vibrateNfcDone();
-      } catch (err) {
-        if (closed) return;
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        ac.abort();
-        setPhase('error');
-      }
-
-      await scanPromise;
-    };
-
-    void startSession();
-
-    return () => {
-      closed = true;
-      ac.abort();
+    cleanupListenersRef.current = () => {
       ndef.removeEventListener('reading', onReading);
       ndef.removeEventListener('readingerror', onReadingError);
     };
-  }, [open, shareUrl, simulateMode]);
+
+    try {
+      await ndef.scan({ signal: ac.signal });
+    } catch (err) {
+      if (ac.signal.aborted) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      stopActiveSession();
+      setPhase('error');
+    }
+  };
 
   if (!open) return null;
 
@@ -485,36 +532,6 @@ export function NfcTapSheet({
           </p>
         </div>
 
-        {/* Status pills showing both Transmit & Receive progress in a single tap */}
-        {!isBadState && (
-          <div className="flex items-center justify-center gap-2 mt-3">
-            <span
-              style={{
-                backgroundColor:
-                  hasWritten || isSuccess ? 'var(--ft-success-bg)' : 'var(--ft-surface-raised)',
-                borderColor:
-                  hasWritten || isSuccess ? 'var(--ft-success-border)' : 'var(--ft-line)',
-                color: hasWritten || isSuccess ? 'var(--ft-success)' : 'var(--ft-fg-muted)',
-              }}
-              className="px-2.5 py-1 rounded-full border font-mono-tech text-[10px]"
-            >
-              {hasWritten || isSuccess ? '✓ Sent' : '↑ Send ready'}
-            </span>
-            <span
-              style={{
-                backgroundColor:
-                  phase === 'received' ? 'var(--ft-success-bg)' : 'var(--ft-surface-raised)',
-                borderColor:
-                  phase === 'received' ? 'var(--ft-success-border)' : 'var(--ft-line)',
-                color: phase === 'received' ? 'var(--ft-success)' : 'var(--ft-fg-muted)',
-              }}
-              className="px-2.5 py-1 rounded-full border font-mono-tech text-[10px]"
-            >
-              {phase === 'received' ? '✓ Received' : '↓ Listening'}
-            </span>
-          </div>
-        )}
-
         {/* Minimal received connection card (integrated right in NFC sheet — no QR step) */}
         {phase === 'received' && receivedConn && (
           <button
@@ -557,45 +574,32 @@ export function NfcTapSheet({
           </button>
         )}
 
-        {/* Demo preview controls (only visible when launched from Test UI — styled to match app theme) */}
-        {simulateMode && (
-          <div className="grid grid-cols-2 gap-2 mt-4">
+        {/* Primary Send & Receive controls (works for real Web NFC & Test UI preview) */}
+        {!isUnsupported && (
+          <div className="grid grid-cols-2 gap-2.5 mt-4">
             <button
               type="button"
-              onClick={() => {
-                vibrateNfcDone();
-                setHasWritten(true);
-                setReceivedConn(null);
-                setPhase('sent_listening');
-              }}
+              onClick={() => void handleSend()}
               style={{
                 backgroundColor: 'var(--ft-surface-raised)',
-                borderColor: 'var(--ft-line)',
-                color: 'var(--ft-fg)',
+                borderColor: hasWritten ? 'var(--ft-success-border)' : 'var(--ft-line)',
+                color: hasWritten ? 'var(--ft-success)' : 'var(--ft-fg)',
               }}
-              className="h-9 rounded-xl border text-xs font-medium hover:brightness-95 active:scale-[0.99] transition"
+              className="h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition"
             >
-              Send
+              {hasWritten ? '✓ Sent' : '↑ Send'}
             </button>
             <button
               type="button"
-              onClick={async () => {
-                vibrateNfcDone();
-                setHasWritten(true);
-                setPhase('received');
-                if (onSimulateReceive) {
-                  const saved = await Promise.resolve(onSimulateReceive());
-                  if (saved) setReceivedConn(saved);
-                }
-              }}
+              onClick={() => void handleReceive()}
               style={{
                 backgroundColor: 'var(--ft-accent)',
                 borderColor: 'var(--ft-accent)',
                 color: 'var(--ft-bg)',
               }}
-              className="h-9 rounded-xl border text-xs font-medium hover:brightness-95 active:scale-[0.99] transition"
+              className="h-10 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 hover:brightness-95 active:scale-[0.99] transition"
             >
-              Receive
+              {phase === 'received' ? '✓ Received' : '↓ Receive'}
             </button>
           </div>
         )}
