@@ -5,6 +5,7 @@ import {
   BellRing,
   CalendarDays,
   CheckCheck,
+  ChevronRight,
   Sparkles,
   Trash2,
   UserCheck,
@@ -12,16 +13,29 @@ import {
 } from 'lucide-react';
 import { db, type AppNotification } from '../db/database';
 import { pushAppNotification } from '../lib/notifications';
+import { UPDATE_NOTIF_ID } from '../lib/usePwaUpdate';
+import { vibrateTap } from '../lib/haptics';
+import { SheetGrabber, useExpandableSheet } from './ui/ExpandableSheet';
 
 interface NotificationsDrawerProps {
   open: boolean;
   notifications: AppNotification[];
   onClose: () => void;
   onOpenEventWrapped: (eventId: string) => void;
+  onOpenEvent: (eventId?: string) => void;
+  onOpenConnectionFromNotification: (notification: AppNotification) => void;
+  onApplyUpdate: () => void;
+}
+
+function notificationActionLabel(n: AppNotification): string {
+  if (n.id === UPDATE_NOTIF_ID || n.type === 'system_update') return 'Update now';
+  if (n.type === 'wrapped_ready') return 'Open wrapped';
+  if (n.type === 'radar_drop') return 'View connection';
+  return n.eventId ? 'Open event' : 'Open events';
 }
 
 function NotificationIcon({ n }: { n: AppNotification }) {
-  if (n.id === 'notif-pwa-update') {
+  if (n.id === UPDATE_NOTIF_ID || n.type === 'system_update') {
     return (
       <span
         style={{ backgroundColor: 'var(--ft-accent-soft)', color: 'var(--ft-accent)' }}
@@ -66,13 +80,27 @@ export function NotificationsDrawer({
   notifications,
   onClose,
   onOpenEventWrapped,
+  onOpenEvent,
+  onOpenConnectionFromNotification,
+  onApplyUpdate,
 }: NotificationsDrawerProps) {
   const [permission, setPermission] = useState<NotificationPermission>(() =>
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'denied'
   );
   const supportsPush = typeof window !== 'undefined' && 'Notification' in window;
+  const drag = useExpandableSheet({ open, onClose });
 
   if (!open) return null;
+
+  // Collapse any historical duplicate notifications (same type, title, body, eventId)
+  // while keeping the newest entry visible.
+  const seen = new Set<string>();
+  const uniqueNotifications = notifications.filter((n) => {
+    const key = `${n.type}|${n.title}|${n.body}|${n.eventId ?? ''}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 
   const markAllRead = async () => {
     const unread = notifications.filter((n) => !n.read);
@@ -81,6 +109,28 @@ export function NotificationsDrawer({
 
   const clearAll = async () => {
     await db.notifications.clear();
+  };
+
+  const handleNotificationClick = async (n: AppNotification) => {
+    vibrateTap();
+    await db.notifications.update(n.id, { read: true }).catch(() => {});
+    if (n.id === 'notif-pwa-update') {
+      onApplyUpdate();
+      onClose();
+      return;
+    }
+    if (n.type === 'wrapped_ready' && n.eventId) {
+      onOpenEventWrapped(n.eventId);
+      onClose();
+      return;
+    }
+    if (n.type === 'radar_drop') {
+      onOpenConnectionFromNotification(n);
+      onClose();
+      return;
+    }
+    onOpenEvent(n.eventId);
+    onClose();
   };
 
   const requestPushPermission = async () => {
@@ -106,15 +156,20 @@ export function NotificationsDrawer({
       onClick={onClose}
     >
       <div
+        ref={drag.sheetRef}
         onClick={(e) => e.stopPropagation()}
         style={{
+          ...drag.panelStyle,
           backgroundColor: 'var(--ft-sheet-bg)',
           color: 'var(--ft-fg)',
           borderColor: 'var(--ft-line)',
         }}
-        className="liquid-sheet w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl p-5 flex flex-col gap-3 max-h-[80dvh] animate-ft-sheet-up"
+        className="liquid-sheet relative w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl px-5 pb-5 pt-6 flex flex-col gap-3 max-h-[80dvh] animate-ft-sheet-up"
       >
-        <div className="flex items-center justify-between shrink-0">
+        <SheetGrabber drag={drag} />
+        <div
+          className="flex items-center justify-between shrink-0 touch-none select-none"
+        >
           <div className="flex items-center gap-2">
             <Bell style={{ color: 'var(--ft-accent)' }} className="w-4 h-4" />
             <h2 className="font-display text-2xl">Notifications</h2>
@@ -166,14 +221,16 @@ export function NotificationsDrawer({
         )}
 
         <div className="space-y-2 overflow-y-auto flex-1 pr-0.5">
-          {notifications.map((n) => (
+          {uniqueNotifications.map((n) => (
             <div
               key={n.id}
-              onClick={async () => {
-                await db.notifications.update(n.id, { read: true });
-                if (n.eventId && n.type === 'wrapped_ready') {
-                  onOpenEventWrapped(n.eventId);
-                  onClose();
+              role="button"
+              tabIndex={0}
+              onClick={() => void handleNotificationClick(n)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  void handleNotificationClick(n);
                 }
               }}
               style={{
@@ -181,17 +238,29 @@ export function NotificationsDrawer({
                 borderColor: n.read ? 'var(--ft-line)' : 'var(--ft-accent)',
                 color: 'var(--ft-fg)',
               }}
-              className="rounded-2xl p-3 border cursor-pointer transition flex items-start gap-2.5"
+              className="w-full rounded-2xl p-3 border cursor-pointer transition flex items-start gap-2.5 hover:brightness-[0.985] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)]"
             >
               <NotificationIcon n={n} />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="font-medium text-sm truncate">{n.title}</p>
-                  {!n.read && <span className="w-2 h-2 rounded-full bg-[#E14B32] shrink-0" />}
+                <div className="flex items-start justify-between gap-2">
+                  <p className="font-medium text-sm leading-snug line-clamp-1">{n.title}</p>
+                  {!n.read && (
+                    <span className="w-2 h-2 mt-1 rounded-full bg-[#E14B32] shrink-0" />
+                  )}
                 </div>
-                <p style={{ color: 'var(--ft-fg-muted)' }} className="text-xs mt-0.5 leading-relaxed">
+                <p
+                  style={{ color: 'var(--ft-fg-muted)' }}
+                  className="text-xs mt-0.5 leading-snug line-clamp-2 break-words"
+                >
                   {n.body}
                 </p>
+                <span
+                  style={{ color: 'var(--ft-accent)' }}
+                  className="mt-1.5 inline-flex items-center gap-0.5 font-mono-tech text-[10px] uppercase tracking-wider"
+                >
+                  {notificationActionLabel(n)}
+                  <ChevronRight className="w-3 h-3" />
+                </span>
               </div>
             </div>
           ))}

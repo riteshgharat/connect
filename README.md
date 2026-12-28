@@ -2,14 +2,14 @@
 
 **Zero-signup, offline-first peer-to-peer event networking PWA.**
 
-Connect lets you carry a hanging, die-cut profile card on your phone, trade contact passes face-to-face over QR codes or Android Web NFC, prevent duplicate events across devices, and explore everyone you met in a pinch-zoom mindmap — with all data staying locally on your device in IndexedDB.
+Connect lets you carry a hanging, die-cut profile card on your phone, trade contact passes face-to-face over QR codes or Android Web NFC, prevent duplicate events across devices, and explore everyone you met in a pinch-zoom mindmap with all data staying locally on your device in IndexedDB.
 
 ## Key Features
 
 - **Mutual QR & Conditional Web NFC:** Share passes over compressed `#drop=` QR links or Android Chrome Web NFC. NFC buttons are detected once during startup (requiring HTTPS or `localhost`) and stay hidden on unsupported devices.
 - **Instant Return QR & Hardware Polish:** Scanning someone’s QR triggers a subtle `[50]` ms vibration (ignored cleanly on iOS), auto-queues their contact locally as pending, and immediately displays your Return QR so they can scan back without extra taps. Screen Wake Lock keeps QR and NFC screens awake and re-acquires on tab return (`visibilitychange`).
 - **Smart Event Deduplication & Merging:** Matches incoming events by exact ID, `externalIds` alias, local-time `canonicalKey` (or Luma URL), and fuzzy title similarity (catches typos like *Claude Code* vs *Cloud Code*). Auto-queueing never poisons an unrelated event’s aliases, and a one-tap **Merge** banner + modal folds existing duplicates cleanly in a Dexie transaction.
-- **Slow-Motion Lanyard Pass & Adaptive Glass UI:** Weighted spring-damper pendulum physics tuned for 60/90/120 Hz screens, transparent die-cut punch slot with unique SVG `<defs>` IDs, 11 curated backgrounds plus custom WebP uploads, auto-adapting palette tokens, and Liquid Glass frosted styling (SVG refraction scoped to edge bars for smoother mobile GPU performance).
+- **Slow-Motion Lanyard Pass & Adaptive Glass UI:** Weighted spring-damper pendulum physics tuned for 60/90/120 Hz screens, transparent die-cut punch slot with unique SVG `<defs>` IDs, 7 curated backgrounds plus custom WebP uploads, auto-adapting palette tokens, and Liquid Glass frosted styling (SVG refraction scoped to edge bars for smoother mobile GPU performance).
 - **Full Profile Modal & Custom Confirmations:** Tapping **Open** on any mutual node in the Mindmap (or any mutual row in Connections/Events) opens a dedicated profile modal with validated links, follow-up toggle, `.vcf` contact export, and removal guarded by custom themed confirmation popups for both people and events.
 - **Searchable Connections Vault & Pinch-Zoom Mindmap:** Filter all, mutual, or pending connections across names, events, notes, and tags. The `d3-force` Mindmap uses an indexed skill map with collapsible Filters, Sort, Search, and List drawer.
 - **Theme-Aware Event Wrapped & Safe Backups:** Export a 9:16 Event Wrapped PNG styled to your active theme palette (with safe filenames), export/restore validated JSON backups (`zod` + URL sanitization), and get deterministic offline lifecycle notifications.
@@ -79,13 +79,13 @@ tests/
 
 ## Git Branching Strategy
 
-- **`main`** — Stable baseline PWA (NFC + QR).
-- **`dev`** — Active integration & real-device testing branch (Wake Lock, haptics, instant Return QR, event deduplication/merging, profile modal, custom confirmations, Liquid Glass & audit fixes).
-- **`feat/audio-transfer-alpha`** — Isolated experimental branch for lazy-loaded `ggwave` data-over-sound transfer behind the **Labs / Beta** toggle (`?beta=true`), keeping WebAssembly bloat out of `main` and `dev`.
+- **`main`** Stable baseline PWA (NFC + QR).
+- **`dev`** Active integration & real-device testing branch (Wake Lock, haptics, instant Return QR, event deduplication/merging, profile modal, custom confirmations, Liquid Glass & audit fixes).
+- **`feat/audio-transfer-alpha`** Isolated experimental branch for lazy-loaded `ggwave` data-over-sound transfer behind the **Labs / Beta** toggle (`?beta=true`), keeping WebAssembly bloat out of `main` and `dev`.
 
 ## Privacy & Security Notes
 
-- Zero accounts and zero server storage of personal profiles, events, or connections.
+- Zero accounts and zero server storage of personal profile, events, or connections.
 - All scanned `#drop=` payloads and imported JSON backups are validated with `zod` and URL-sanitized to block `javascript:` / `data:` schemes.
 - `.vcf` contact exports strip `\r`/`\n` from every field to prevent vCard injection.
 - Because offline P2P QR swaps carry the sender’s payload inside the QR code without a central server, the mutual-unlock preview gate is a client-side UX layer rather than cryptographic secrecy.

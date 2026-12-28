@@ -43,10 +43,10 @@ export function eventDateBucket(ts: number): string {
   return `${y}-${m}-${day}`;
 }
 
-export function buildCanonicalEventKey(title: string, startAt: number, lumaUrl?: string): string {
-  if (lumaUrl?.trim()) {
+export function buildCanonicalEventKey(title: string, startAt: number, eventUrl?: string): string {
+  if (eventUrl?.trim()) {
     try {
-      const u = new URL(lumaUrl.trim());
+      const u = new URL(eventUrl.trim());
       return `url:${u.hostname.replace(/^www\./, '').toLowerCase()}${u.pathname.replace(/\/+$/, '').toLowerCase()}`;
     } catch {
       // fall through to normalized title key
@@ -54,6 +54,29 @@ export function buildCanonicalEventKey(title: string, startAt: number, lumaUrl?:
   }
   const norm = normalizeEventTitle(title);
   return norm ? `title:${norm}::${eventDateBucket(startAt)}` : '';
+}
+
+/**
+ * Deterministic short hash (`e-xxxxxxxxxx`, ~52-bit dual FNV-1a in base36)
+ * derived from an event's canonical identity (URL or normalized title + local date).
+ * Lets QR codes identify events cleanly in ~12 chars instead of embedding full
+ * descriptions, venues, tags, URLs, and timestamps.
+ */
+export function computeEventHash(title: string, startAt: number, eventUrl?: string): string {
+  const key = buildCanonicalEventKey(title, startAt, eventUrl) || title.trim().toLowerCase();
+  if (!key) return '';
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < key.length; i += 1) {
+    const ch = key.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + ((h2 << 6) + (h2 >> 2));
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const a = (h1 >>> 0).toString(36).padStart(6, '0').slice(-6);
+  const b = (h2 >>> 0).toString(36).padStart(4, '0').slice(-4);
+  return `e-${a}${b}`;
 }
 
 function bigrams(str: string): Map<string, number> {
@@ -119,14 +142,17 @@ export function eventTitleSimilarity(titleA: string, titleB: string): number {
 export interface IncomingEventRef {
   id: string;
   title: string;
+  eventHash?: string;
   desc?: string;
   v?: string;
   tags?: string[];
   startAt?: number;
-  lumaUrl?: string;
+  endAt?: number;
+  eventUrl?: string;
+  url?: string;
 }
 
-export type EventMatchReason = 'exact-id' | 'alias' | 'canonical' | 'fuzzy';
+export type EventMatchReason = 'exact-id' | 'hash' | 'alias' | 'canonical' | 'fuzzy';
 
 export interface EventMatchResult {
   event: ConnectEvent;
@@ -147,17 +173,30 @@ export function findMatchingEvent(
   const exact = events.find((e) => e.id === incoming.id);
   if (exact) return { event: exact, reason: 'exact-id', score: 1 };
 
-  // 2. Previously merged / aliased remote ID
+  // 2. Deterministic event hash match (works from compact QR codes with zero extra metadata)
+  const incHash = incoming.eventHash || (incoming.id.startsWith('e-') ? incoming.id : '');
+  if (incHash) {
+    const byHash = events.find((e) => {
+      const localHash =
+        e.eventHash || computeEventHash(e.title, e.startAt, e.eventUrl ?? e.lumaUrl);
+      return localHash === incHash;
+    });
+    if (byHash) return { event: byHash, reason: 'hash', score: 1 };
+  }
+
+  // 3. Previously merged / aliased remote ID
   const aliased = events.find((e) => e.externalIds?.includes(incoming.id));
   if (aliased) return { event: aliased, reason: 'alias', score: 1 };
 
-  // 3. Canonical key (same Luma URL or same normalized title + date bucket)
+  // 4. Canonical key (same event URL or same normalized title + date bucket)
   const incTime = incoming.startAt ?? Date.now();
-  const incKey = buildCanonicalEventKey(incoming.title, incTime, incoming.lumaUrl);
+  const incUrl = incoming.eventUrl ?? incoming.url;
+  const incKey = buildCanonicalEventKey(incoming.title, incTime, incUrl);
   const incNorm = normalizeEventTitle(incoming.title);
   if (incKey) {
     const canon = events.find((e) => {
-      const eKey = e.canonicalKey || buildCanonicalEventKey(e.title, e.startAt, e.lumaUrl);
+      const eUrl = e.eventUrl ?? e.lumaUrl;
+      const eKey = e.canonicalKey || buildCanonicalEventKey(e.title, e.startAt, eUrl);
       if (eKey === incKey) return true;
       return (
         Boolean(incNorm) &&
@@ -168,7 +207,7 @@ export function findMatchingEvent(
     if (canon) return { event: canon, reason: 'canonical', score: 1 };
   }
 
-  // 4. Fuzzy match on nearby dates (handles typos like "Claude Code" vs "Cloud Code" / "Clot Code")
+  // 5. Fuzzy match on nearby dates (handles typos like "Claude Code" vs "Cloud Code" / "Clot Code")
   let best: EventMatchResult | null = null;
   for (const ev of events) {
     if (Math.abs(ev.startAt - incTime) > 3 * DAY_MS) continue;
@@ -241,15 +280,67 @@ export function computeMergedEventFields(
     target.venue && target.venue !== 'TBD' && target.venue !== 'Shared via QR'
       ? target.venue
       : source.venue || target.venue;
+  const resolvedEventUrl =
+    target.eventUrl || source.eventUrl || target.lumaUrl || source.lumaUrl;
 
   return {
     description: richerDesc || '',
     venue: betterVenue || 'TBD',
+    eventUrl: resolvedEventUrl,
+    eventHash:
+      target.eventHash || computeEventHash(target.title, target.startAt, resolvedEventUrl),
     tags: mergedTags,
     externalIds: mergedAliases,
-    canonicalKey: target.canonicalKey || buildCanonicalEventKey(target.title, target.startAt, target.lumaUrl),
+    canonicalKey:
+      target.canonicalKey ||
+      buildCanonicalEventKey(target.title, target.startAt, resolvedEventUrl),
     isActivePass: target.isActivePass || source.isActivePass,
     startAt: Math.min(target.startAt, source.startAt),
     endAt: Math.max(target.endAt, source.endAt),
   };
+}
+
+export interface MeetingLike {
+  eventId: string;
+  eventTitle: string;
+  note?: string;
+  shareMode: 'qr' | 'nfc' | 'radar' | 'manual';
+  metAt: number;
+}
+
+/**
+ * Returns true if a connection belongs to `eventId` either as its primary event
+ * or via any recorded repeat meeting in `meetings[]`.
+ */
+export function connectionBelongsToEvent(
+  connection: { eventId: string; meetings?: MeetingLike[] },
+  eventId: string
+): boolean {
+  if (connection.eventId === eventId) return true;
+  return Boolean(connection.meetings?.some((m) => m.eventId === eventId));
+}
+
+/**
+ * Rewrites `meetings[]` when an event is merged, reassigned, or deleted so meeting
+ * history never keeps stale/deleted event IDs or duplicate entries for the same event.
+ */
+export function rewriteConnectionMeetings(
+  meetings: MeetingLike[] | undefined,
+  fromEventId: string | null,
+  toEventId: string,
+  toEventTitle: string
+): MeetingLike[] | undefined {
+  if (!meetings || meetings.length === 0) return meetings;
+  const deduped = new Map<string, MeetingLike>();
+  for (const m of meetings) {
+    const shouldReplace = fromEventId === null || m.eventId === fromEventId;
+    const next: MeetingLike = shouldReplace
+      ? { ...m, eventId: toEventId, eventTitle: toEventTitle }
+      : m;
+    const prev = deduped.get(next.eventId);
+    if (!prev || next.metAt < prev.metAt) {
+      deduped.set(next.eventId, next);
+    }
+  }
+  return Array.from(deduped.values()).sort((a, b) => a.metAt - b.metAt);
 }

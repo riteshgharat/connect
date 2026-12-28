@@ -1,15 +1,13 @@
+import { getAppState, setAppState } from '../db/database';
+
 export type BackgroundPresetId =
   | 'ink-landscape'
   | 'indigo-check'
-  | 'orig-indigo-check'
   | 'warm-wash'
   | 'dither-horizon'
   | 'stipple-nebula'
-  | 'orig-stipple-nebula'
   | 'aurora-grain'
-  | 'orig-aurora-grain'
   | 'ascii-glow'
-  | 'orig-ascii-glow'
   | 'custom';
 
 export type NavbarLetterEffect = 'kinetic' | 'scramble' | 'minimal';
@@ -77,7 +75,7 @@ export const BACKGROUND_PRESETS: Array<{
   {
     id: 'ink-landscape',
     label: 'Ink Landscape',
-    src: '/backgrounds/bg-ink-landscape.webp',
+    src: '/backgrounds/bg-01-ink-landscape.webp',
     isDark: false,
     palette: {
       isDark: false,
@@ -95,27 +93,8 @@ export const BACKGROUND_PRESETS: Array<{
   },
   {
     id: 'indigo-check',
-    label: 'Indigo SVG',
-    src: '/backgrounds/bg-indigo-check.svg',
-    isDark: false,
-    palette: {
-      isDark: false,
-      appBg: '#F2F4FA',
-      appSurface: '#E6EAF4',
-      appLine: 'rgba(30, 58, 138, 0.14)',
-      cardBg: 'rgba(243, 244, 248, 0.92)',
-      cardFg: '#172033',
-      cardMuted: '#475569',
-      cardBorder: 'rgba(30, 58, 138, 0.18)',
-      cardAccent: '#1E3A8A',
-      cardPillBg: 'rgba(30, 58, 138, 0.08)',
-      strapColor: '#1E3A8A',
-    },
-  },
-  {
-    id: 'orig-indigo-check',
     label: 'Indigo Paper',
-    src: '/backgrounds/orig-indigo-check.webp',
+    src: '/backgrounds/bg-02-indigo-check.webp',
     isDark: false,
     palette: {
       isDark: false,
@@ -134,7 +113,7 @@ export const BACKGROUND_PRESETS: Array<{
   {
     id: 'warm-wash',
     label: 'Warm Wash',
-    src: '/backgrounds/bg-warm-wash.webp',
+    src: '/backgrounds/bg-03-warm-wash.webp',
     isDark: false,
     palette: {
       isDark: false,
@@ -153,7 +132,7 @@ export const BACKGROUND_PRESETS: Array<{
   {
     id: 'dither-horizon',
     label: 'Dither Horizon',
-    src: '/backgrounds/bg-dither-horizon.webp',
+    src: '/backgrounds/bg-04-dither-horizon.webp',
     isDark: true,
     palette: {
       isDark: true,
@@ -171,27 +150,8 @@ export const BACKGROUND_PRESETS: Array<{
   },
   {
     id: 'stipple-nebula',
-    label: 'Nebula SVG',
-    src: '/backgrounds/bg-stipple-nebula.svg',
-    isDark: true,
-    palette: {
-      isDark: true,
-      appBg: '#110E24',
-      appSurface: '#1A1534',
-      appLine: 'rgba(167, 139, 250, 0.2)',
-      cardBg: 'rgba(22, 18, 44, 0.84)',
-      cardFg: '#F5F3FF',
-      cardMuted: '#A7A3C2',
-      cardBorder: 'rgba(167, 139, 250, 0.24)',
-      cardAccent: '#A78BFA',
-      cardPillBg: 'rgba(167, 139, 250, 0.16)',
-      strapColor: '#4C1D95',
-    },
-  },
-  {
-    id: 'orig-stipple-nebula',
     label: 'Stipple Nebula',
-    src: '/backgrounds/orig-stipple-nebula.webp',
+    src: '/backgrounds/bg-05-stipple-nebula.webp',
     isDark: true,
     palette: {
       isDark: true,
@@ -209,27 +169,8 @@ export const BACKGROUND_PRESETS: Array<{
   },
   {
     id: 'aurora-grain',
-    label: 'Aurora SVG',
-    src: '/backgrounds/bg-aurora-grain.svg',
-    isDark: true,
-    palette: {
-      isDark: true,
-      appBg: '#071418',
-      appSurface: '#0E2328',
-      appLine: 'rgba(45, 212, 191, 0.2)',
-      cardBg: 'rgba(10, 26, 30, 0.84)',
-      cardFg: '#ECFEFF',
-      cardMuted: '#8FAFB5',
-      cardBorder: 'rgba(45, 212, 191, 0.24)',
-      cardAccent: '#2DD4BF',
-      cardPillBg: 'rgba(45, 212, 191, 0.14)',
-      strapColor: '#0F766E',
-    },
-  },
-  {
-    id: 'orig-aurora-grain',
     label: 'Aurora Grain',
-    src: '/backgrounds/orig-aurora-grain.webp',
+    src: '/backgrounds/bg-06-aurora-grain.webp',
     isDark: true,
     palette: {
       isDark: true,
@@ -247,27 +188,8 @@ export const BACKGROUND_PRESETS: Array<{
   },
   {
     id: 'ascii-glow',
-    label: 'ASCII SVG',
-    src: '/backgrounds/bg-ascii-glow.svg',
-    isDark: true,
-    palette: {
-      isDark: true,
-      appBg: '#080E0C',
-      appSurface: '#101A16',
-      appLine: 'rgba(52, 211, 153, 0.2)',
-      cardBg: 'rgba(11, 18, 15, 0.86)',
-      cardFg: '#ECFDF5',
-      cardMuted: '#86A898',
-      cardBorder: 'rgba(52, 211, 153, 0.24)',
-      cardAccent: '#34D399',
-      cardPillBg: 'rgba(52, 211, 153, 0.14)',
-      strapColor: '#065F46',
-    },
-  },
-  {
-    id: 'orig-ascii-glow',
     label: 'ASCII Glow',
-    src: '/backgrounds/orig-ascii-glow.webp',
+    src: '/backgrounds/bg-07-ascii-glow.webp',
     isDark: true,
     palette: {
       isDark: true,
@@ -287,10 +209,22 @@ export const BACKGROUND_PRESETS: Array<{
 
 export function resolveCardPalette(
   prefs: UiPreferences,
-  customIsDark?: boolean
+  customIsDark?: boolean,
+  imagePalette?: AdaptiveCardPalette | null
 ): AdaptiveCardPalette {
+  // "Default" pins the built-in Paper theme regardless of the backdrop.
   if (prefs.cardThemeOverride === 'paper') {
     return PAPER_PALETTE;
+  }
+  // The default Ink Landscape backdrop always uses the default Paper theme in
+  // Auto mode too, so Auto and Default are identical on it.
+  if (prefs.backgroundPreset === 'ink-landscape') {
+    return PAPER_PALETTE;
+  }
+  // "Auto" derives the theme from the active background image when sampling
+  // succeeds; otherwise fall back to the preset/custom palette defaults.
+  if (imagePalette) {
+    return imagePalette;
   }
   if (prefs.backgroundPreset === 'custom') {
     if (customIsDark) {
@@ -315,53 +249,81 @@ export function resolveCardPalette(
 }
 
 function normalizePrefs(
-  parsed: Partial<UiPreferences> & { cardThemeOverride?: string }
+  parsed: Partial<UiPreferences> & { cardThemeOverride?: string; autoAdaptCardTheme?: boolean }
 ): UiPreferences {
   // Normalize removed 'obsidian' override back to 'auto'.
   const normalizedTheme: CardThemeMode =
     parsed.cardThemeOverride === 'paper' ? 'paper' : 'auto';
+  // Migrate removed legacy `orig-*` IDs to their unified WebP preset IDs.
+  const migratedPreset =
+    typeof parsed.backgroundPreset === 'string'
+      ? parsed.backgroundPreset.replace(/^orig-/, '')
+      : undefined;
   const validPreset =
-    parsed.backgroundPreset === 'custom' ||
-    BACKGROUND_PRESETS.some((p) => p.id === parsed.backgroundPreset);
+    migratedPreset === 'custom' ||
+    BACKGROUND_PRESETS.some((p) => p.id === migratedPreset);
   return {
     ...DEFAULT_PREFS,
-    ...parsed,
     backgroundPreset: validPreset
-      ? (parsed.backgroundPreset as BackgroundPresetId)
+      ? (migratedPreset as BackgroundPresetId)
       : DEFAULT_PREFS.backgroundPreset,
+    customBackgroundId: parsed.customBackgroundId,
+    autoAdaptCardTheme: parsed.autoAdaptCardTheme ?? normalizedTheme === 'auto',
     cardThemeOverride: normalizedTheme,
+    navbarLetterEffect: parsed.navbarLetterEffect ?? DEFAULT_PREFS.navbarLetterEffect,
+    enableCardTilt: parsed.enableCardTilt ?? DEFAULT_PREFS.enableCardTilt,
+    showLanyardStrap: parsed.showLanyardStrap ?? DEFAULT_PREFS.showLanyardStrap,
+    enableGlassmorphism: parsed.enableGlassmorphism ?? DEFAULT_PREFS.enableGlassmorphism,
   };
 }
 
-export function loadUiPrefs(): UiPreferences {
+const UI_PREFS_STATE_KEY = 'ui_prefs';
+
+function readLegacyLocalPrefs(): UiPreferences | null {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (raw) return normalizePrefs(JSON.parse(raw));
     const legacyRaw = localStorage.getItem(LEGACY_PREFS_KEY);
-    if (!legacyRaw) return DEFAULT_PREFS;
-    // One-time migration from v1: keep background/effect choices, but reset the
-    // card theme to Auto-Adapt so Auto mode is on by default for existing sessions.
-    const migrated: UiPreferences = {
+    if (!legacyRaw) return null;
+    return {
       ...normalizePrefs(JSON.parse(legacyRaw)),
       autoAdaptCardTheme: true,
       cardThemeOverride: 'auto',
     };
-    saveUiPrefs(migrated);
-    try {
-      localStorage.removeItem(LEGACY_PREFS_KEY);
-    } catch {
-      // ignore storage access errors
-    }
-    return migrated;
   } catch {
-    return DEFAULT_PREFS;
+    return null;
   }
 }
 
-export function saveUiPrefs(prefs: UiPreferences): void {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage quota or restricted private browsing errors
+export function loadUiPrefs(): UiPreferences {
+  return readLegacyLocalPrefs() ?? DEFAULT_PREFS;
+}
+
+/**
+ * Loads UI preferences from IndexedDB (primary scalable store) and performs a
+ * one-time migration from legacy localStorage entries when present.
+ */
+export async function loadUiPrefsAsync(): Promise<UiPreferences> {
+  const stored = await getAppState<Partial<UiPreferences>>(UI_PREFS_STATE_KEY);
+  if (stored) {
+    return normalizePrefs(stored);
   }
+  const migrated = readLegacyLocalPrefs();
+  if (migrated) {
+    const saved = await setAppState(UI_PREFS_STATE_KEY, migrated);
+    if (saved) {
+      try {
+        localStorage.removeItem(PREFS_KEY);
+        localStorage.removeItem(LEGACY_PREFS_KEY);
+      } catch {
+        // ignore storage access errors
+      }
+    }
+    return migrated;
+  }
+  return DEFAULT_PREFS;
+}
+
+export function saveUiPrefs(prefs: UiPreferences): Promise<boolean> {
+  return setAppState(UI_PREFS_STATE_KEY, prefs);
 }

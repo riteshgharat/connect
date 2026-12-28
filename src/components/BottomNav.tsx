@@ -1,4 +1,5 @@
 import { CalendarDays, Network, Ticket, Users } from 'lucide-react';
+import { vibrateTap } from '../lib/haptics';
 
 export type AppTab = 'pass' | 'connections' | 'graph' | 'events';
 
@@ -11,7 +12,7 @@ interface BottomNavProps {
 const ITEMS: Array<{ id: AppTab; label: string; Icon: typeof Ticket }> = [
   { id: 'pass', label: 'Card', Icon: Ticket },
   { id: 'connections', label: 'Connections', Icon: Users },
-  { id: 'graph', label: 'Mindmap', Icon: Network },
+  { id: 'graph', label: 'Connection Graph', Icon: Network },
   { id: 'events', label: 'Events', Icon: CalendarDays },
 ];
 
@@ -36,7 +37,10 @@ export function BottomNav({ activeTab, onChange, isDarkBackdrop }: BottomNavProp
             <button
               key={id}
               type="button"
-              onClick={() => onChange(id)}
+              onClick={() => {
+                vibrateTap();
+                onChange(id);
+              }}
               aria-label={label}
               aria-current={active ? 'page' : undefined}
               style={

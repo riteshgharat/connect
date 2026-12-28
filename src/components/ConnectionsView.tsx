@@ -9,11 +9,11 @@ import {
   Lock,
   Search,
   Trash2,
-  Twitter,
   X,
 } from 'lucide-react';
+import { XIcon } from './ui/XIcon';
 import { db, type Connection } from '../db/database';
-import { formatSocialUrl, maskName } from '../lib/validation';
+import { formatSocialUrl, maskName, sanitizeExternalUrl } from '../lib/validation';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 
 interface ConnectionsViewProps {
@@ -57,65 +57,77 @@ export function ConnectionsView({
   return (
     <div
       style={{ backgroundColor: 'var(--ft-bg)', color: 'var(--ft-fg)' }}
-      className="min-h-[calc(100dvh-3.25rem)] px-4 pt-4 pb-24 transition-colors duration-200"
+      className="min-h-[calc(100dvh-3.25rem)] px-4 pb-24 transition-colors duration-200"
     >
       <div className="max-w-md mx-auto space-y-3.5">
+        <div
+          style={{ backgroundColor: 'var(--ft-bg)' }}
+          className="sticky top-[52px] z-20 -mx-4 px-4 pt-4 pb-3 space-y-3.5"
+        >
         <div className="flex items-end justify-between gap-2">
           <h1 className="font-display text-3xl leading-none">Connections</h1>
-          <span style={{ color: 'var(--ft-fg-muted)' }} className="font-mono-tech text-[11px]">
-            {mutualCount} mutual{pendingCount > 0 ? ` · ${pendingCount} pending` : ''}
-          </span>
-        </div>
-
-        {/* Searchbar */}
-        <div
-          style={{
-            backgroundColor: 'var(--ft-surface-raised)',
-            borderColor: 'var(--ft-line)',
-          }}
-          className="flex items-center gap-2 h-10 px-3 rounded-2xl border shadow-xs"
-        >
-          <Search style={{ color: 'var(--ft-fg-muted)' }} className="w-4 h-4 shrink-0" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search people, events, notes, tags..."
-            style={{ color: 'var(--ft-fg)' }}
-            className="w-full bg-transparent text-sm outline-none placeholder:opacity-60"
-          />
-          {query && (
-            <button type="button" onClick={() => setQuery('')} aria-label="Clear search">
-              <X style={{ color: 'var(--ft-fg-muted)' }} className="w-4 h-4" />
-            </button>
+          {connections.length > 0 && (
+            <span style={{ color: 'var(--ft-fg-muted)' }} className="font-mono-tech text-[11px]">
+              {mutualCount} mutual{pendingCount > 0 ? ` · ${pendingCount} pending` : ''}
+            </span>
           )}
         </div>
 
-        {/* Status Chips */}
-        <div className="flex gap-1.5">
-          {(['all', 'mutual', 'pending'] as const).map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setFilter(st)}
-              style={
-                filter === st
-                  ? {
-                      backgroundColor: 'var(--ft-accent)',
-                      color: 'var(--ft-bg)',
-                      borderColor: 'var(--ft-accent)',
-                    }
-                  : {
-                      backgroundColor: 'var(--ft-surface)',
-                      color: 'var(--ft-fg-muted)',
-                      borderColor: 'var(--ft-line)',
-                    }
-              }
-              className="px-3 py-1 rounded-full text-xs font-mono-tech border capitalize transition hover:brightness-95"
+        {/* Search and filters only make sense once there are people */}
+        {connections.length > 0 && (
+          <>
+            {/* Searchbar */}
+            <div
+              style={{
+                backgroundColor: 'var(--ft-surface-raised)',
+                borderColor: 'var(--ft-line)',
+              }}
+              className="flex items-center gap-2 h-10 px-3 rounded-2xl border shadow-xs focus-within:border-[var(--ft-accent)] focus-within:ring-2 focus-within:ring-[var(--ft-accent-soft)] transition"
             >
-              {st}
-            </button>
-          ))}
+              <Search style={{ color: 'var(--ft-fg-muted)' }} className="w-4 h-4 shrink-0" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search people, events, notes, tags..."
+                style={{ color: 'var(--ft-fg)' }}
+                className="w-full bg-transparent text-sm outline-none placeholder:opacity-60"
+              />
+              {query && (
+                <button type="button" onClick={() => setQuery('')} aria-label="Clear search">
+                  <X style={{ color: 'var(--ft-fg-muted)' }} className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {/* Status Chips */}
+            <div className="flex gap-1.5">
+              {(['all', 'mutual', 'pending'] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setFilter(st)}
+                  style={
+                    filter === st
+                      ? {
+                          backgroundColor: 'var(--ft-accent)',
+                          color: 'var(--ft-bg)',
+                          borderColor: 'var(--ft-accent)',
+                        }
+                      : {
+                          backgroundColor: 'var(--ft-surface)',
+                          color: 'var(--ft-fg-muted)',
+                          borderColor: 'var(--ft-line)',
+                        }
+                  }
+                  className="px-3 py-1 rounded-full text-xs font-mono-tech border capitalize transition hover:brightness-95"
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         </div>
 
         {/* Connections List */}
@@ -213,11 +225,11 @@ export function ConnectionsView({
                       </div>
                     )}
 
-                    {(c.portfolioUrl || c.socials.github || c.socials.x || c.socials.linkedin) && (
+                    {(sanitizeExternalUrl(c.portfolioUrl) || c.socials.github || c.socials.x || c.socials.linkedin) && (
                       <div className="flex flex-wrap gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
-                        {c.portfolioUrl && (
+                        {sanitizeExternalUrl(c.portfolioUrl) && (
                           <a
-                            href={c.portfolioUrl}
+                            href={sanitizeExternalUrl(c.portfolioUrl)}
                             target="_blank"
                             rel="noreferrer"
                             style={{
@@ -254,7 +266,7 @@ export function ConnectionsView({
                             }}
                             className="px-2.5 py-1 rounded-full border text-[11px] inline-flex items-center gap-1"
                           >
-                            <Twitter className="w-3 h-3" /> X
+                            <XIcon className="w-3 h-3" /> X
                           </a>
                         )}
                         {formatSocialUrl('linkedin', c.socials.linkedin) && (
@@ -284,13 +296,18 @@ export function ConnectionsView({
               style={{
                 backgroundColor: 'var(--ft-surface)',
                 borderColor: 'var(--ft-line)',
-                color: 'var(--ft-fg-muted)',
+                color: 'var(--ft-fg)',
               }}
-              className="rounded-2xl border p-6 text-center text-xs"
+              className="mx-auto max-w-xs rounded-2xl border p-5 text-center space-y-1.5 shadow-sm"
             >
-              {connections.length === 0
-                ? 'No connections yet. Share your QR or NFC card at an event to start!'
-                : 'No connections match your search.'}
+              <p className="font-display text-xl">
+                {connections.length === 0 ? 'No connections yet' : 'No matches found'}
+              </p>
+              <p className="text-xs opacity-70">
+                {connections.length === 0
+                  ? 'Share your card at an event to start connecting.'
+                  : 'Try a different search or filter.'}
+              </p>
             </div>
           )}
         </div>
