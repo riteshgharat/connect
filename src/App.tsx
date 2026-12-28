@@ -1,27 +1,51 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
-  computeEventStatus,
   db,
+  deleteAppState,
+  DIRECT_EVENT_ID,
+  DIRECT_EVENT_TITLE,
+  getAppState,
+  isDirectEventId,
   resolveProfileForEvent,
+  setAppState,
   syncEventLifecycles,
   type ConnectEvent,
   type Connection,
+  type ConnectionMeeting,
   type SocialLinks,
+  type UserProfile,
 } from './db/database';
+import {
+  clearTempPendingDrop,
+  commitTempProfileToDb,
+  loadTempPendingDrop,
+  loadTempProfile,
+  saveTempPendingDrop,
+} from './lib/tempProfile';
+import {
+  assignConnectionsInDb,
+  importIcsIntoDb,
+  mergeEventsInDb,
+  syncIncomingEventInDb,
+} from './lib/eventActions';
+import { getNextLifecycleBoundary, isEventEnded } from './lib/eventWrap';
 import { ensureInitialData } from './lib/seed';
-import { loadUiPrefs, resolveCardPalette, saveUiPrefs, type UiPreferences } from './lib/prefs';
+import {
+  loadUiPrefs,
+  loadUiPrefsAsync,
+  resolveCardPalette,
+  saveUiPrefs,
+  type AdaptiveCardPalette,
+  type UiPreferences,
+} from './lib/prefs';
+import { extractImagePalette } from './lib/themePalette';
 import {
   decodeDropInput,
   payloadToSocials,
   sanitizeExternalUrl,
   type DropPayload,
 } from './lib/validation';
-import {
-  buildCanonicalEventKey,
-  computeMergedEventFields,
-  findMatchingEvent,
-} from './lib/eventMatch';
 import { findExistingConnection, planConnectionMerge } from './lib/connectionMerge';
 import {
   FixedBackdrop,
@@ -33,6 +57,7 @@ import { TopNavbar } from './components/TopNavbar';
 import { BottomNav, type AppTab } from './components/BottomNav';
 import { FieldTicketPass } from './components/FieldTicketPass';
 import { MutualDropSheet } from './components/MutualDropSheet';
+import { NfcTapSheet } from './components/NfcTapSheet';
 import { EventCardEditorModal } from './components/EventCardEditorModal';
 import { ConnectionProfileModal } from './components/ConnectionProfileModal';
 import { ConnectionsView } from './components/ConnectionsView';
@@ -41,7 +66,9 @@ import { EventWrappedView } from './components/EventWrappedView';
 import { CustomizeDrawer } from './components/CustomizeDrawer';
 import { LiquidGlassDefs } from './components/LiquidGlassDefs';
 import { NotificationsDrawer } from './components/NotificationsDrawer';
+import { PermissionsStepCard } from './components/PermissionsStepCard';
 import { Preloader } from './components/Preloader';
+import { detectDeviceCapabilities } from './lib/deviceCapabilities';
 import { pushAppNotification } from './lib/notifications';
 import { vibrateQrLock } from './lib/haptics';
 import { usePwaUpdate } from './lib/usePwaUpdate';
@@ -53,19 +80,32 @@ const NetworkGraphView = lazy(() =>
   import('./components/NetworkGraphView').then((m) => ({ default: m.NetworkGraphView }))
 );
 
+const PERMISSIONS_PENDING_STATE_KEY = 'onboarding_permissions_pending';
+const PENDING_DROP_STATE_KEY = 'pending_drop';
+
 export function App() {
   const [ready, setReady] = useState(false);
   const [preloaderDone, setPreloaderDone] = useState(false);
-  // Detect Web NFC strictly once during app loading (requires HTTPS/localhost secure context).
-  const [nfcSupported] = useState(
-    () => typeof window !== 'undefined' && Boolean(window.isSecureContext) && 'NDEFReader' in window
-  );
+  // Capabilities are probed once so unsupported features never render in the app.
+  const [capabilities, setCapabilities] = useState(detectDeviceCapabilities);
+  const handleNfcAvailabilityChange = useCallback((available: boolean) => {
+    setCapabilities((prev) => (prev.nfc === available ? prev : { ...prev, nfc: available }));
+  }, []);
+  const [permissionsStep, setPermissionsStep] = useState(false);
+  const [tempProfile, setTempProfile] = useState<UserProfile | null>(() => loadTempProfile());
   const [activeTab, setActiveTab] = useState<AppTab>('pass');
   const [prefs, setPrefs] = useState<UiPreferences>(() => loadUiPrefs());
-  const { updateAvailable, applyUpdate } = usePwaUpdate();
+  const { updateAvailable, updating, applyUpdate } = usePwaUpdate();
+  const [pendingUpdateTrigger, setPendingUpdateTrigger] = useState(false);
   const [sessionId] = useState(() => `s-${Math.random().toString(36).slice(2, 10)}`);
+  const [handshakeNonce, setHandshakeNonce] = useState(0);
 
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [nfcSheet, setNfcSheet] = useState<{ open: boolean; shareUrl: string; simulate: boolean }>({
+    open: false,
+    shareUrl: '',
+    simulate: false,
+  });
   const [scanContext, setScanContext] = useState<{ handshakeId?: string; event?: ConnectEvent } | null>(null);
   const [editingCardEvent, setEditingCardEvent] = useState<ConnectEvent | null>(null);
   const [incomingDrop, setIncomingDrop] = useState<{
@@ -80,172 +120,177 @@ export function App() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [wrappedEvent, setWrappedEvent] = useState<ConnectEvent | null>(null);
   const [graphEventFilter, setGraphEventFilter] = useState<string | null>(null);
+  const [focusedEventId, setFocusedEventId] = useState<string | null>(null);
   const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+  const clearFocusedEvent = useCallback(() => setFocusedEventId(null), []);
 
   useEffect(() => {
-    ensureInitialData().then(() => setReady(true));
-    const timer = window.setInterval(() => {
-      syncEventLifecycles();
-    }, 30_000);
-    return () => window.clearInterval(timer);
+    let active = true;
+    (async () => {
+      try {
+        await ensureInitialData();
+      } catch {
+        // Never block app startup indefinitely if IndexedDB is temporarily locked/restricted.
+      }
+      // Request durable IndexedDB persistence on supported browsers (Android/Desktop/WebKit).
+      try {
+        if (navigator.storage?.persist) {
+          void navigator.storage.persist();
+        }
+      } catch {
+        // ignore unsupported storage APIs
+      }
+      try {
+        const [storedPrefs, storedPerms] = await Promise.all([
+          loadUiPrefsAsync(),
+          getAppState<boolean>(PERMISSIONS_PENDING_STATE_KEY),
+        ]);
+        if (!active) return;
+        setPrefs(storedPrefs);
+        if (storedPerms) setPermissionsStep(true);
+      } catch {
+        // Fall back to default prefs if storage read fails.
+      } finally {
+        if (active) setReady(true);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Handle PWA shortcut deep links (?action=scan|events|graph)
+  // Keep event lifecycles fresh on startup and whenever the device wakes/focuses
+  // (exact start/end transitions are scheduled via `getNextLifecycleBoundary` below).
+  useEffect(() => {
+    if (!ready) return;
+    const runSync = () => {
+      void syncEventLifecycles();
+    };
+    runSync();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') runSync();
+    };
+    const onFocus = () => {
+      runSync();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [ready]);
+
+  const importIcsText = async (rawText: string) => {
+    const result = await importIcsIntoDb(rawText);
+    if (result) setActiveTab('events');
+  };
+
+  // Handle PWA shortcut deep links (?action=scan|events|graph|import-ics) and OS .ics file launches
   useEffect(() => {
     if (!ready) return;
     const params = new URLSearchParams(window.location.search);
     const action = params.get('action');
+    const shared = params.get('shared');
     if (action === 'scan') {
       setScannerOpen(true);
     } else if (action === 'events') {
       setActiveTab('events');
     } else if (action === 'graph') {
       setActiveTab('graph');
+    } else if (action === 'update') {
+      setPendingUpdateTrigger(true);
+    } else if (action === 'import-ics' && shared === '1') {
+      setActiveTab('events');
+      if ('caches' in window) {
+        caches
+          .open('connect-share-target')
+          .then(async (cache) => {
+            const resp = await cache.match('/shared-ics');
+            if (!resp) return;
+            const text = await resp.text();
+            await cache.delete('/shared-ics');
+            await importIcsText(text);
+          })
+          .catch(() => {});
+      }
     }
     if (action) {
       window.history.replaceState(null, '', window.location.pathname + window.location.hash);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
 
-  // Persist & hydrate incoming #drop= link even if user has not completed setup yet
+  useEffect(() => {
+    if (!ready || !pendingUpdateTrigger) return;
+    setPendingUpdateTrigger(false);
+    void applyUpdate();
+  }, [ready, pendingUpdateTrigger, applyUpdate]);
+
+  // Desktop Chromium / ChromeOS File Handling API (`file_handlers` -> launchQueue) for `.ics` files
+  useEffect(() => {
+    if (!ready || !window.launchQueue) return;
+    window.launchQueue.setConsumer(async (launchParams) => {
+      if (!launchParams.files?.length) return;
+      for (const handle of launchParams.files) {
+        try {
+          const file = await handle.getFile();
+          const text = await file.text();
+          await importIcsText(text);
+        } catch {
+          // ignore unreadable files
+        }
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready]);
+
+  // Persist & hydrate incoming #drop= link in localStorage (immediate) and IndexedDB
+  // so it survives onboarding & PWA install reliably, including same-tab hash changes.
   useEffect(() => {
     if (!ready) return;
-    if (window.location.hash.includes('drop=')) {
+    const consumeDropHash = (): boolean => {
+      if (!window.location.hash.includes('drop=')) return false;
       const parsed = decodeDropInput(window.location.href);
-      if (parsed) {
-        try {
-          sessionStorage.setItem('connect_pending_drop', JSON.stringify(parsed));
-        } catch {
-          // ignore storage quota errors
-        }
-        vibrateQrLock();
-        setIncomingDrop({ payload: parsed, mode: 'qr', expectedHandshakeId: parsed.hs });
-        window.history.replaceState(null, '', window.location.pathname);
+      if (!parsed) return false;
+      saveTempPendingDrop(parsed);
+      void setAppState(PENDING_DROP_STATE_KEY, parsed);
+      vibrateQrLock();
+      setIncomingDrop({ payload: parsed, mode: 'qr', expectedHandshakeId: parsed.hs });
+      window.history.replaceState(null, '', window.location.pathname);
+      return true;
+    };
+
+    const onHashChange = () => {
+      consumeDropHash();
+    };
+    window.addEventListener('hashchange', onHashChange);
+
+    if (!consumeDropHash()) {
+      const localPending = loadTempPendingDrop();
+      if (localPending?.n && localPending?.sid) {
+        setIncomingDrop({ payload: localPending, mode: 'qr', expectedHandshakeId: localPending.hs });
+      } else {
+        void getAppState<DropPayload>(PENDING_DROP_STATE_KEY).then((parsed) => {
+          if (parsed?.n && parsed?.sid) {
+            saveTempPendingDrop(parsed);
+            setIncomingDrop({ payload: parsed, mode: 'qr', expectedHandshakeId: parsed.hs });
+          }
+        });
       }
-      return;
     }
-    try {
-      const raw = sessionStorage.getItem('connect_pending_drop');
-      if (raw) {
-        const parsed = JSON.parse(raw) as DropPayload;
-        if (parsed?.n && parsed?.sid) {
-          setIncomingDrop({ payload: parsed, mode: 'qr', expectedHandshakeId: parsed.hs });
-        }
-      }
-    } catch {
-      // ignore malformed sessionStorage
-    }
+
+    return () => {
+      window.removeEventListener('hashchange', onHashChange);
+    };
   }, [ready]);
 
-  const enrichEventFromIncoming = async (
-    target: ConnectEvent,
-    evCtx: NonNullable<DropPayload['e']>,
-    recordAlias: boolean
-  ): Promise<void> => {
-    const updates: Partial<ConnectEvent> = {};
-    if (recordAlias) {
-      if (!target.description && evCtx.desc) updates.description = evCtx.desc;
-      if ((!target.venue || target.venue === 'TBD' || target.venue === 'Shared via QR') && evCtx.v) {
-        updates.venue = evCtx.v;
-      }
-      if (evCtx.tags?.length) {
-        const mergedTags = Array.from(new Set([...(target.tags || []), ...evCtx.tags])).slice(0, 12);
-        if (mergedTags.length > (target.tags?.length ?? 0)) updates.tags = mergedTags;
-      }
-      if (evCtx.id && evCtx.id !== target.id && !target.externalIds?.includes(evCtx.id)) {
-        updates.externalIds = [...(target.externalIds || []), evCtx.id];
-      }
-    }
-    if (!target.canonicalKey) {
-      updates.canonicalKey = buildCanonicalEventKey(target.title, target.startAt, target.lumaUrl);
-    }
-    if (Object.keys(updates).length > 0) {
-      await db.events.update(target.id, updates);
-    }
-  };
-
-  /**
-   * Smart event resolver that prevents duplicate events across phones.
-   * - Only writes `externalIds` aliases and enriches metadata when `recordAlias` is true
-   *   (after explicit user confirmation/selection or an exact/canonical/fuzzy match), so
-   *   auto-queueing an unrelated event never permanently poisons the active event's aliases.
-   */
-  const syncIncomingEvent = async (
-    evCtx?: DropPayload['e'],
-    chosenEventId?: string,
-    options?: { recordAlias?: boolean }
-  ): Promise<string | undefined> => {
-    if (!evCtx?.id || !evCtx?.title) return chosenEventId;
-    const recordAlias = options?.recordAlias ?? false;
-    const allEvents = await db.events.toArray();
-    const matched = findMatchingEvent(allEvents, evCtx);
-
-    // 1. User explicitly chose an existing local event
-    if (chosenEventId) {
-      const localChosen = allEvents.find((e) => e.id === chosenEventId);
-      if (localChosen) {
-        if (recordAlias) {
-          await enrichEventFromIncoming(localChosen, evCtx, true);
-        }
-        return localChosen.id;
-      }
-    }
-
-    // 2. Match by exact ID, alias externalIds, canonical key, or fuzzy title
-    if (matched && !(chosenEventId === evCtx.id && matched.reason === 'fuzzy')) {
-      if (recordAlias || matched.reason === 'exact-id' || matched.reason === 'alias') {
-        await enrichEventFromIncoming(matched.event, evCtx, recordAlias);
-      }
-      return matched.event.id;
-    }
-
-    // 3. Only auto-create when user has zero events OR explicitly selected incoming evCtx.id
-    if (allEvents.length > 0 && chosenEventId !== evCtx.id) {
-      const fallback = allEvents.find((e) => e.isActivePass) || allEvents[0];
-      return fallback.id;
-    }
-
-    const now = Date.now();
-    const endAt = now + 24 * 3600_000;
-    const hasActive = allEvents.length > 0;
-    await db.events.put({
-      id: evCtx.id,
-      title: evCtx.title,
-      description: evCtx.desc || '',
-      venue: evCtx.v || 'Shared via QR',
-      tags: evCtx.tags || [],
-      canonicalKey: buildCanonicalEventKey(evCtx.title, now),
-      externalIds: [],
-      startAt: now,
-      endAt,
-      status: computeEventStatus(now, endAt, now),
-      isActivePass: !hasActive,
-      notifyOnStart: false,
-    });
-    return evCtx.id;
-  };
-
-  const handleMergeEvents = async (sourceId: string, targetId: string) => {
-    if (sourceId === targetId) return;
-    await db.transaction('rw', db.events, db.connections, async () => {
-      const source = await db.events.get(sourceId);
-      const target = await db.events.get(targetId);
-      if (!source || !target) return;
-
-      await db.events.update(target.id, computeMergedEventFields(source, target));
-
-      const sourceConns = await db.connections.where('eventId').equals(sourceId).toArray();
-      await Promise.all(
-        sourceConns.map((c) =>
-          db.connections.update(c.id, { eventId: target.id, eventTitle: target.title })
-        )
-      );
-
-      await db.events.delete(sourceId);
-    });
-  };
+  const syncIncomingEvent = syncIncomingEventInDb;
+  const handleAssignConnections = assignConnectionsInDb;
+  const handleMergeEvents = mergeEventsInDb;
 
   const profile = useLiveQuery(() => db.profile.get('me'), []);
+  const currentProfile = profile ?? tempProfile ?? undefined;
   const events = useLiveQuery(() => db.events.toArray(), [], []);
   const connections = useLiveQuery(() => db.connections.toArray(), [], []);
   const notifications = useLiveQuery(
@@ -255,33 +300,108 @@ export function App() {
   );
   const customBackgrounds = useLiveQuery(() => db.customBackgrounds.toArray(), [], []);
 
+  // Wake exactly at the next event start/end so the wrap and notification appear
+  // immediately after an event ends instead of waiting for the polling tick.
+  useEffect(() => {
+    if (!ready) return;
+    const nextAt = getNextLifecycleBoundary(events);
+    if (nextAt === null) return;
+    const delay = Math.min(Math.max(nextAt - Date.now() + 250, 250), 2_147_483_647);
+    const timer = window.setTimeout(() => {
+      void syncEventLifecycles();
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [ready, events]);
+
+  // Events created, imported, or edited into the past get their wrapped recap and
+  // notification right away; moving an ended event back into the future clears it.
+  useEffect(() => {
+    if (!ready) return;
+    const needsSync = events.some((ev) => {
+      const ended = isEventEnded(ev);
+      return (ended && (!ev.wrappedAt || ev.isActivePass)) || (!ended && Boolean(ev.wrappedAt));
+    });
+    if (needsSync) void syncEventLifecycles();
+  }, [ready, events]);
+
+  const wrappedEventLive = wrappedEvent
+    ? events.find((e) => e.id === wrappedEvent.id) ?? wrappedEvent
+    : null;
+
   const activeEvent = useMemo(() => {
+    // Ended events can never own the active card; fall back to the next live
+    // or upcoming event (or none when everything is in the past).
+    const eligible = events.filter((e) => !isEventEnded(e));
     return (
-      events.find((e) => e.isActivePass) ||
-      events.find((e) => e.status === 'live') ||
-      events[0]
+      eligible.find((e) => e.isActivePass) ||
+      eligible.find((e) => e.status === 'live') ||
+      [...eligible].sort((a, b) => a.startAt - b.startAt)[0]
     );
   }, [events]);
 
   const activeEventCard = useMemo(() => {
-    if (!profile) return undefined;
-    return resolveProfileForEvent(profile, activeEvent);
-  }, [profile, activeEvent]);
+    if (!currentProfile) return undefined;
+    return resolveProfileForEvent(currentProfile, activeEvent);
+  }, [currentProfile, activeEvent]);
 
   const activeCustomBg = customBackgrounds.find((b) => b.id === prefs.customBackgroundId);
-  const { isDark: backdropIsDark } = resolveBackdropMeta(prefs, activeCustomBg);
+  const { src: backdropSrc, isDark: backdropIsDark } = resolveBackdropMeta(prefs, activeCustomBg);
+
+  // Auto theme samples the active backdrop (preset or uploaded) and derives the
+  // full palette from its pixels; if sampling fails the default theme applies.
+  // Key the palette cache by small preset/custom IDs (never raw base64 data URLs)
+  // and prune deleted custom backgrounds so memory stays bounded.
+  const paletteKey =
+    prefs.backgroundPreset === 'custom'
+      ? activeCustomBg
+        ? `custom:${activeCustomBg.id}`
+        : ''
+      : `preset:${prefs.backgroundPreset}`;
+
+  const [sampledPalette, setSampledPalette] = useState<{
+    key: string;
+    palette: AdaptiveCardPalette;
+  } | null>(null);
+  const paletteCacheRef = useRef(new Map<string, AdaptiveCardPalette | null>());
+
+  useEffect(() => {
+    const validCustomKeys = new Set(customBackgrounds.map((bg) => `custom:${bg.id}`));
+    for (const key of Array.from(paletteCacheRef.current.keys())) {
+      if (key.startsWith('custom:') && !validCustomKeys.has(key)) {
+        paletteCacheRef.current.delete(key);
+      }
+    }
+  }, [customBackgrounds]);
+
+  useEffect(() => {
+    if (!backdropSrc || !paletteKey || prefs.cardThemeOverride !== 'auto') return;
+    // Ink Landscape uses the default Paper theme in Auto, no sampling needed.
+    if (prefs.backgroundPreset === 'ink-landscape') return;
+    let cancelled = false;
+    const cached = paletteCacheRef.current.get(paletteKey);
+    if (cached !== undefined) {
+      if (cached) setSampledPalette({ key: paletteKey, palette: cached });
+      return;
+    }
+    void extractImagePalette(backdropSrc).then((palette) => {
+      if (cancelled) return;
+      paletteCacheRef.current.set(paletteKey, palette);
+      if (palette) setSampledPalette({ key: paletteKey, palette });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [backdropSrc, paletteKey, prefs.cardThemeOverride, prefs.backgroundPreset]);
+
+  const imagePalette =
+    sampledPalette && sampledPalette.key === paletteKey ? sampledPalette.palette : null;
 
   const adaptivePalette = useMemo(
-    () => resolveCardPalette(prefs, activeCustomBg?.isDark),
-    [prefs, activeCustomBg?.isDark]
+    () => resolveCardPalette(prefs, activeCustomBg?.isDark, imagePalette),
+    [prefs, activeCustomBg?.isDark, imagePalette]
   );
 
-  const cardTheme: 'paper' | 'obsidian' =
-    prefs.cardThemeOverride === 'paper'
-      ? 'paper'
-      : adaptivePalette.isDark
-        ? 'obsidian'
-        : 'paper';
+  const cardTheme: 'paper' | 'obsidian' = adaptivePalette.isDark ? 'obsidian' : 'paper';
 
   const cardThemeVars = useMemo(() => {
     const glass = prefs.enableGlassmorphism;
@@ -364,6 +484,13 @@ export function App() {
       '--ft-line': adaptivePalette.appLine,
       '--ft-accent': adaptivePalette.cardAccent,
       '--ft-accent-soft': adaptivePalette.cardPillBg,
+      '--ft-scrollbar-track': 'transparent',
+      '--ft-scrollbar-thumb': withAlpha(
+        adaptivePalette.cardFg,
+        adaptivePalette.isDark ? 0.32 : 0.26
+      ),
+      '--ft-scrollbar-thumb-hover': withAlpha(adaptivePalette.cardAccent, 0.78),
+      '--ft-scrollbar-thumb-active': adaptivePalette.cardAccent,
       '--ft-card-bg': glass
         ? withAlpha(adaptivePalette.cardBg, glassAlpha)
         : opaque(adaptivePalette.cardBg),
@@ -442,6 +569,7 @@ export function App() {
   };
 
   const resolveEventMetaForId = (eventId: string, p?: DropPayload) => {
+    if (isDirectEventId(eventId)) return { id: DIRECT_EVENT_ID, title: DIRECT_EVENT_TITLE };
     const local = events.find((e) => e.id === eventId);
     if (local) return { id: local.id, title: local.title };
     if (p?.e?.id === eventId) return { id: eventId, title: p.e.title };
@@ -449,7 +577,7 @@ export function App() {
       return { id: eventId, title: scanContext.event.title };
     }
     if (activeEvent?.id === eventId) return { id: eventId, title: activeEvent.title };
-    return { id: eventId, title: p?.e?.title || activeEvent?.title || 'Event' };
+    return { id: eventId, title: p?.e?.title || activeEvent?.title || DIRECT_EVENT_TITLE };
   };
 
   const handleQueueIncoming = async (
@@ -459,16 +587,17 @@ export function App() {
   ) => {
     const resolvedId = await syncIncomingEvent(p.e, selectedEventId || scanContext?.event?.id, {
       recordAlias: false,
+      allowCreate: false,
     });
     const existingMatch = findExistingConnection(await db.connections.toArray(), p, handshakeId);
     const existing = existingMatch?.connection;
 
     const eventId =
-      resolvedId || selectedEventId || scanContext?.event?.id || activeEvent?.id || p.e?.id || 'evt-general';
+      resolvedId || selectedEventId || scanContext?.event?.id || activeEvent?.id || p.e?.id || DIRECT_EVENT_ID;
     const { title: eventTitle } = resolveEventMetaForId(eventId, p);
     if (existing) {
       // Never duplicate a known person. Only keep this same handshake's pending
-      // record in sync with the chosen event; saved profiles stay untouched.
+      // record in sync with the chosen event; saved profile stay untouched.
       if (existing.handshakeStatus === 'mutual') return;
       if (existingMatch?.reason !== 'handshake') return;
       await db.connections.update(existing.id, {
@@ -517,9 +646,10 @@ export function App() {
     const p = incomingDrop.payload;
     const resolvedId = await syncIncomingEvent(p.e, selectedEventId || scanContext?.event?.id, {
       recordAlias: true,
+      allowCreate: true,
     });
     const eventId =
-      resolvedId || selectedEventId || scanContext?.event?.id || activeEvent?.id || p.e?.id || 'evt-general';
+      resolvedId || selectedEventId || scanContext?.event?.id || activeEvent?.id || p.e?.id || DIRECT_EVENT_ID;
     const { title: eventTitle } = resolveEventMetaForId(eventId, p);
 
     // Reuse an existing profile for the same person instead of creating duplicates.
@@ -528,6 +658,32 @@ export function App() {
     const preserveExistingEvent = existing?.handshakeStatus === 'mutual';
     const finalEventId = preserveExistingEvent && existing ? existing.eventId : eventId;
     const finalEventTitle = preserveExistingEvent && existing ? existing.eventTitle : eventTitle;
+
+    // Record repeat meetings across different events without losing history.
+    const now = Date.now();
+    const prevMeetings: ConnectionMeeting[] = existing?.meetings
+      ? [...existing.meetings]
+      : existing
+        ? [
+            {
+              eventId: existing.eventId,
+              eventTitle: existing.eventTitle,
+              note: existing.note || undefined,
+              shareMode: existing.shareMode,
+              metAt: existing.createdAt,
+            },
+          ]
+        : [];
+    const alreadyRecordedEvent = prevMeetings.some((m) => m.eventId === eventId);
+    if (!alreadyRecordedEvent) {
+      prevMeetings.push({
+        eventId,
+        eventTitle,
+        note: note || undefined,
+        shareMode: incomingDrop.mode,
+        metAt: now,
+      });
+    }
 
     const socials: SocialLinks = { ...(existing?.socials ?? {}) };
     const incomingSocials = payloadToSocials(p.s);
@@ -550,6 +706,7 @@ export function App() {
       id: recordId,
       eventId: finalEventId,
       eventTitle: finalEventTitle,
+      meetings: prevMeetings,
       peerSid: p.sid || existing?.peerSid,
       handshakeId: preserveExistingEvent && existing?.handshakeId ? existing.handshakeId : handshakeId,
       handshakeStatus: 'mutual',
@@ -565,11 +722,14 @@ export function App() {
       createdAt: existing?.createdAt ?? Date.now(),
       unlockedAt: Date.now(),
     });
-    try {
-      sessionStorage.removeItem('connect_pending_drop');
-    } catch {
-      // ignore
+    // If this receiver created a temporary profile in localStorage, commit it to IndexedDB
+    // now that the mutual QR/NFC handshake has completed.
+    if (!profile && tempProfile) {
+      const committed = await commitTempProfileToDb(tempProfile);
+      if (committed) setTempProfile(null);
     }
+    clearTempPendingDrop();
+    void deleteAppState(PENDING_DROP_STATE_KEY);
     await pushAppNotification({
       type: 'radar_drop',
       title: `Connected with ${p.n}`,
@@ -602,11 +762,28 @@ export function App() {
     );
   }
 
-  if (!profile) {
+  const finishPermissionsStep = () => {
+    void deleteAppState(PERMISSIONS_PENDING_STATE_KEY);
+    setPermissionsStep(false);
+    setActiveTab('pass');
+  };
+
+  const dismissIncomingInvite = () => {
+    setIncomingDrop(null);
+    clearTempPendingDrop();
+    void deleteAppState(PENDING_DROP_STATE_KEY);
+  };
+
+  if (!currentProfile || permissionsStep) {
+    const showPermissionCard = Boolean(currentProfile) && permissionsStep;
     return (
       <>
         <LiquidGlassDefs />
-        <DesktopMobileShell hasProfile={false}>
+        <DesktopMobileShell
+          hasProfile={false}
+          incomingInvite={incomingDrop?.payload ?? null}
+          onDismissInvite={dismissIncomingInvite}
+        >
         <div
           ref={appRootRef}
           id="app"
@@ -618,7 +795,7 @@ export function App() {
           <FixedBackdrop prefs={prefs} customBg={activeCustomBg} dimmed={customizeState.open} />
           <div className="relative z-10 flex flex-col min-h-dvh overflow-y-auto">
             <TopNavbar
-              activeEventTitle="Step 1 · Setup"
+              activeEventTitle={showPermissionCard ? 'Step 2 · Permissions' : 'Step 1 · Setup'}
               unreadCount={0}
               letterEffect={prefs.navbarLetterEffect}
               isDarkBackdrop={backdropIsDark}
@@ -628,37 +805,32 @@ export function App() {
               onOpenCustomize={() => {}}
             />
             <main className="flex-1 flex flex-col justify-center gap-3 py-4">
-              {incomingDrop?.payload && (
-                <div className="mx-auto w-full max-w-[360px] px-3">
-                  <div
-                    style={{
-                      backgroundColor: 'var(--ft-accent)',
-                      color: 'var(--ft-bg)',
+              {showPermissionCard ? (
+                <PermissionsStepCard
+                  capabilities={capabilities}
+                  onNfcAvailabilityChange={handleNfcAvailabilityChange}
+                  onDone={finishPermissionsStep}
+                />
+              ) : (
+                <>
+                  <OnboardingTicketCard
+                    temporary={Boolean(incomingDrop?.payload) && !profile}
+                    onComplete={async (createdProfile) => {
+                      if (createdProfile && !profile) {
+                        setTempProfile(createdProfile);
+                      }
+                      if (incomingDrop?.payload.e) {
+                        await syncIncomingEvent(incomingDrop.payload.e, incomingDrop.payload.e.id, {
+                          allowCreate: true,
+                        });
+                      }
+                      void setAppState(PERMISSIONS_PENDING_STATE_KEY, true);
+                      setPermissionsStep(true);
+                      setActiveTab('pass');
                     }}
-                    className="rounded-2xl p-3.5 shadow-lg space-y-1"
-                  >
-                    <p className="font-mono-tech text-[10px] uppercase tracking-wider opacity-80">
-                      Incoming P2P Card
-                    </p>
-                    <p className="text-sm font-medium">
-                      {incomingDrop.payload.e?.title
-                        ? `Someone invited you to connect at "${incomingDrop.payload.e.title}".`
-                        : 'Someone shared their card with you.'}
-                    </p>
-                    <p className="text-xs opacity-85">
-                      Complete your card below to sync the event &amp; unlock mutual details.
-                    </p>
-                  </div>
-                </div>
+                  />
+                </>
               )}
-              <OnboardingTicketCard
-                onComplete={async () => {
-                  if (incomingDrop?.payload.e) {
-                    await syncIncomingEvent(incomingDrop.payload.e);
-                  }
-                  setActiveTab('pass');
-                }}
-              />
             </main>
           </div>
         </div>
@@ -672,7 +844,11 @@ export function App() {
   return (
     <>
       <LiquidGlassDefs />
-      <DesktopMobileShell hasProfile={true}>
+      <DesktopMobileShell
+        hasProfile={true}
+        incomingInvite={incomingDrop?.payload ?? null}
+        onDismissInvite={dismissIncomingInvite}
+      >
       <div
         ref={appRootRef}
         id="app"
@@ -691,12 +867,13 @@ export function App() {
           }`}
         >
           <TopNavbar
-            activeEventTitle={activeEvent?.title || 'Set Event'}
+            activeEventTitle={activeEvent?.title || DIRECT_EVENT_TITLE}
             unreadCount={unreadCount}
             letterEffect={prefs.navbarLetterEffect}
             isDarkBackdrop={activeTab === 'pass' ? backdropIsDark : isDarkApp}
             showDesignButton={activeTab === 'pass'}
             updateAvailable={updateAvailable}
+            updating={updating}
             onApplyUpdate={applyUpdate}
             onOpenEvents={() => {
               setWrappedEvent(null);
@@ -715,7 +892,7 @@ export function App() {
           >
             {activeTab === 'pass' && (
               <FieldTicketPass
-                profile={activeEventCard ?? profile}
+                profile={activeEventCard ?? currentProfile}
                 activeEvent={activeEvent}
                 sessionId={sessionId}
                 mutualCount={mutualCount}
@@ -723,10 +900,15 @@ export function App() {
                 enableTilt={prefs.enableCardTilt}
                 showStrap={prefs.showLanyardStrap}
                 strapColor={adaptivePalette.strapColor}
-                nfcSupported={nfcSupported}
+                nfcSupported={capabilities.nfc}
+                handshakeNonce={handshakeNonce}
                 onScanQr={() => {
                   setScanContext({ event: activeEvent });
                   setScannerOpen(true);
+                }}
+                onOpenNfc={(shareUrl) => {
+                  setScanContext({ event: activeEvent });
+                  setNfcSheet({ open: true, shareUrl, simulate: false });
                 }}
                 onOpenEvents={() => setActiveTab('events')}
                 onEditProfile={() => {
@@ -747,7 +929,7 @@ export function App() {
               <Suspense
                 fallback={
                   <div className="min-h-[calc(100dvh-6.75rem)] flex items-center justify-center font-mono-tech text-xs opacity-60">
-                    Loading mindmap...
+                    Loading connection graph...
                   </div>
                 }
               >
@@ -764,20 +946,18 @@ export function App() {
                     setSelectedConnectionId(conn.id);
                   }}
                   onOpenEvent={(eventId) => {
-                    const ev = events.find((e) => e.id === eventId);
-                    if (ev) {
-                      setWrappedEvent(ev);
-                      setActiveTab('events');
-                    }
+                    setWrappedEvent(null);
+                    setActiveTab('events');
+                    setFocusedEventId(eventId);
                   }}
                 />
               </Suspense>
             )}
 
             {activeTab === 'events' &&
-              (wrappedEvent ? (
+              (wrappedEventLive ? (
                 <EventWrappedView
-                  event={wrappedEvent}
+                  event={wrappedEventLive}
                   connections={connections.filter((c) => c.handshakeStatus === 'mutual')}
                   onBack={() => setWrappedEvent(null)}
                   onViewInGraph={(eventId) => {
@@ -790,19 +970,29 @@ export function App() {
                   events={events}
                   connections={connections}
                   onSetActivePass={async (eventId) => {
-                    await db.events.toCollection().modify({ isActivePass: false });
-                    await db.events.update(eventId, { isActivePass: true });
+                    const target = await db.events.get(eventId);
+                    if (!target || isEventEnded(target)) return;
+                    await db.transaction('rw', db.events, async () => {
+                      await db.events.toCollection().modify({ isActivePass: false });
+                      await db.events.update(eventId, { isActivePass: true });
+                    });
                     setActiveTab('pass');
                   }}
                   onEditEventCard={(ev) => setEditingCardEvent(ev)}
                   onCompletePending={handleCompletePending}
                   onSelectConnection={(conn) => setSelectedConnectionId(conn.id)}
                   onMergeEvents={handleMergeEvents}
-                  onOpenWrapped={(ev) => setWrappedEvent(ev)}
+                  onAssignConnections={handleAssignConnections}
+                  onOpenWrapped={async (ev) => {
+                    if (!ev.wrappedAt) await syncEventLifecycles();
+                    setWrappedEvent(ev);
+                  }}
                   onViewInGraph={(eventId) => {
                     setGraphEventFilter(eventId);
                     setActiveTab('graph');
                   }}
+                  focusEventId={focusedEventId}
+                  onFocusEventHandled={clearFocusedEvent}
                 />
               ))}
           </main>
@@ -824,6 +1014,10 @@ export function App() {
               ? connections.find((c) => c.id === selectedConnectionId) ?? null
               : null
           }
+          events={events}
+          onMoveConnection={async (connectionId, eventId) => {
+            await handleAssignConnections([connectionId], eventId);
+          }}
           onClose={() => setSelectedConnectionId(null)}
           onDeleted={() => setSelectedConnectionId(null)}
         />
@@ -832,6 +1026,7 @@ export function App() {
           <Suspense fallback={null}>
             <QrScannerModal
               open={scannerOpen}
+              cameraSupported={capabilities.camera}
               onClose={() => {
                 setScannerOpen(false);
                 setScanContext(null);
@@ -848,6 +1043,117 @@ export function App() {
           </Suspense>
         )}
 
+        <NfcTapSheet
+          open={nfcSheet.open}
+          shareUrl={nfcSheet.shareUrl}
+          simulateMode={nfcSheet.simulate}
+          onClose={() => {
+            setNfcSheet((s) => ({ ...s, open: false }));
+            setHandshakeNonce((n) => n + 1);
+          }}
+          onDecoded={async (payload) => {
+            const eventId =
+              (await syncIncomingEvent(payload.e, scanContext?.event?.id, {
+                recordAlias: true,
+                allowCreate: true,
+              })) ||
+              scanContext?.event?.id ||
+              activeEvent?.id ||
+              payload.e?.id ||
+              DIRECT_EVENT_ID;
+            const { title: eventTitle } = resolveEventMetaForId(eventId, payload);
+            const handshakeId = scanContext?.handshakeId || payload.hs || `nfc-${Date.now()}`;
+            const existingMatch = findExistingConnection(
+              await db.connections.toArray(),
+              payload,
+              handshakeId
+            );
+            const existing = existingMatch?.connection;
+            const preserveExistingEvent = existing?.handshakeStatus === 'mutual';
+            const finalEventId = preserveExistingEvent && existing ? existing.eventId : eventId;
+            const finalEventTitle =
+              preserveExistingEvent && existing ? existing.eventTitle : eventTitle;
+
+            const now = Date.now();
+            const prevMeetings: ConnectionMeeting[] = existing?.meetings
+              ? [...existing.meetings]
+              : existing
+                ? [
+                    {
+                      eventId: existing.eventId,
+                      eventTitle: existing.eventTitle,
+                      note: existing.note || undefined,
+                      shareMode: existing.shareMode,
+                      metAt: existing.createdAt,
+                    },
+                  ]
+                : [];
+            if (!prevMeetings.some((m) => m.eventId === eventId)) {
+              prevMeetings.push({
+                eventId,
+                eventTitle,
+                shareMode: 'nfc',
+                metAt: now,
+              });
+            }
+
+            const recordId = existing?.id || `conn-${now}`;
+            const saved: Connection = {
+              id: recordId,
+              eventId: finalEventId,
+              eventTitle: finalEventTitle,
+              meetings: prevMeetings,
+              peerSid: payload.sid || existing?.peerSid,
+              handshakeId:
+                preserveExistingEvent && existing?.handshakeId
+                  ? existing.handshakeId
+                  : handshakeId,
+              handshakeStatus: 'mutual',
+              direction: 'both',
+              name: payload.n.trim() || existing?.name || 'Unknown',
+              headline: payload.h?.trim() || existing?.headline || '',
+              portfolioUrl: sanitizeExternalUrl(payload.u) || existing?.portfolioUrl,
+              socials: {
+                ...(existing?.socials ?? {}),
+                ...payloadToSocials(payload.s),
+              },
+              skills: Array.from(
+                new Set([...(existing?.skills ?? []), ...(payload.t ?? [])])
+              ).slice(0, 10),
+              note: existing?.note || '',
+              shareMode: 'nfc',
+              followedUp: existing?.followedUp ?? false,
+              createdAt: existing?.createdAt ?? now,
+              unlockedAt: now,
+            };
+            await db.connections.put(saved);
+            if (!profile && tempProfile) {
+              const committed = await commitTempProfileToDb(tempProfile);
+              if (committed) setTempProfile(null);
+            }
+            clearTempPendingDrop();
+            void deleteAppState(PENDING_DROP_STATE_KEY);
+            await pushAppNotification({
+              type: 'radar_drop',
+              title: `Connected with ${saved.name}`,
+              body: `Mutual card unlocked for ${eventTitle}.`,
+              eventId,
+            });
+            setScanContext(null);
+            return saved;
+          }}
+          onFallbackToQr={() => {
+            setNfcSheet((s) => ({ ...s, open: false }));
+            setScannerOpen(true);
+          }}
+          onOpenConnection={(conn) => {
+            setNfcSheet((s) => ({ ...s, open: false }));
+            setWrappedEvent(null);
+            setActiveTab('connections');
+            setSelectedConnectionId(conn.id);
+          }}
+        />
+
         <EventCardEditorModal
           event={editingCardEvent}
           onClose={() => setEditingCardEvent(null)}
@@ -855,20 +1161,24 @@ export function App() {
 
         <MutualDropSheet
           incoming={incomingDrop?.payload ?? null}
-          myProfile={profile}
+          myProfile={currentProfile}
           events={events}
           connections={connections}
           activeEvent={scanContext?.event || activeEvent}
           sessionId={sessionId}
           shareMode={incomingDrop?.mode ?? 'qr'}
           expectedHandshakeId={incomingDrop?.expectedHandshakeId}
-          onClose={() => setIncomingDrop(null)}
+          onClose={() => {
+            setIncomingDrop(null);
+            setHandshakeNonce((n) => n + 1);
+          }}
           onQueueIncoming={handleQueueIncoming}
           onMergeConnection={handleMergeConnection}
           onSetDefaultEvent={async (eventId) => {
+            if (isDirectEventId(eventId)) return;
             const p = incomingDrop?.payload;
             if (p?.e?.id === eventId) {
-              await syncIncomingEvent(p.e, eventId, { recordAlias: true });
+              await syncIncomingEvent(p.e, eventId, { recordAlias: true, allowCreate: true });
             }
             const exists = await db.events.get(eventId);
             if (!exists) return;
@@ -881,8 +1191,9 @@ export function App() {
         <CustomizeDrawer
           open={customizeState.open}
           initialSection={customizeState.section}
-          profile={profile}
+          profile={currentProfile}
           prefs={prefs}
+          palette={adaptivePalette}
           customBackgrounds={customBackgrounds}
           onClose={() => setCustomizeState((s) => ({ ...s, open: false }))}
           onUpdatePrefs={updatePrefs}
@@ -894,10 +1205,35 @@ export function App() {
           onClose={() => setNotifOpen(false)}
           onOpenEventWrapped={(eventId) => {
             const ev = events.find((e) => e.id === eventId);
-            if (ev) {
-              setWrappedEvent(ev);
+            if (!ev) {
+              setWrappedEvent(null);
               setActiveTab('events');
+              return;
             }
+            setWrappedEvent(ev);
+            setActiveTab('events');
+          }}
+          onOpenEvent={(eventId) => {
+            setWrappedEvent(null);
+            setActiveTab('events');
+            setFocusedEventId(eventId ?? null);
+          }}
+          onOpenConnectionFromNotification={(n) => {
+            setWrappedEvent(null);
+            setActiveTab('connections');
+            const nameMatch = n.title.replace(/^Connected with\s+/i, '').trim().toLowerCase();
+            if (!nameMatch) return;
+            const match =
+              connections.find(
+                (c) =>
+                  c.name.trim().toLowerCase() === nameMatch &&
+                  (!n.eventId || c.eventId === n.eventId)
+              ) ??
+              connections.find((c) => c.name.trim().toLowerCase() === nameMatch);
+            if (match) setSelectedConnectionId(match.id);
+          }}
+          onApplyUpdate={() => {
+            void applyUpdate();
           }}
         />
       </div>

@@ -12,11 +12,12 @@ import {
   Lock,
   Mail,
   MessageCircle,
-  ShieldCheck,
-  Twitter,
   X,
 } from 'lucide-react';
+import { XIcon } from './ui/XIcon';
 import {
+  DIRECT_EVENT_ID,
+  DIRECT_EVENT_TITLE,
   resolveProfileForEvent,
   type ConnectEvent,
   type Connection,
@@ -36,7 +37,7 @@ import { vibrateNfcDone } from '../lib/haptics';
 import { findMatchingEvent } from '../lib/eventMatch';
 import { findExistingConnection, planConnectionMerge } from '../lib/connectionMerge';
 import { TicketButton } from './ui/TicketButton';
-import { InfoTooltip } from './ui/InfoTooltip';
+import { SheetGrabber, useExpandableSheet } from './ui/ExpandableSheet';
 
 interface MutualDropSheetProps {
   incoming: DropPayload | null;
@@ -81,6 +82,7 @@ export function MutualDropSheet({
   const [unlocked, setUnlocked] = useState(false);
   const [returnQr, setReturnQr] = useState('');
   const [mergeStatus, setMergeStatus] = useState<'idle' | 'merging' | 'merged'>('idle');
+  const drag = useExpandableSheet({ open: Boolean(incoming), onClose });
   const [eventSelection, setEventSelection] = useState<{ sheetKey: string; eventId: string }>({
     sheetKey: '',
     eventId: '',
@@ -145,28 +147,38 @@ export function MutualDropSheet({
   );
 
   const defaultEventId = useMemo(() => {
-    // Prefer a smart match (exact ID, alias, canonical key, or fuzzy title) to avoid duplicates.
+    // 1. Prefer a smart match (exact ID, alias, canonical URL/key, or fuzzy title).
     if (matchedIncoming) return matchedIncoming.event.id;
+    // 2. If sender shared an event and we have no match, default to adding/using their event
+    //    rather than silently filing under an unrelated or stale local event.
+    if (incoming?.e?.id) return incoming.e.id;
+    // 3. Otherwise use our active local event if present; else explicit Direct Connection.
     const localIds = new Set(events.map((ev) => ev.id));
     if (activeEvent?.id && localIds.has(activeEvent.id)) return activeEvent.id;
-    if (incoming?.e?.id && localIds.has(incoming.e.id)) return incoming.e.id;
-    return events[0]?.id || incoming?.e?.id || '';
+    return DIRECT_EVENT_ID;
   }, [events, activeEvent?.id, incoming?.e?.id, matchedIncoming]);
 
   const pickedEventAvailable =
     Boolean(pickedEventId) &&
-    (events.some((ev) => ev.id === pickedEventId) || incoming?.e?.id === pickedEventId);
+    (pickedEventId === DIRECT_EVENT_ID ||
+      events.some((ev) => ev.id === pickedEventId) ||
+      incoming?.e?.id === pickedEventId);
   const effectiveEventId = pickedEventAvailable ? pickedEventId : defaultEventId;
 
   const selectedLocalEvent = events.find((ev) => ev.id === effectiveEventId);
   const selectedEventContext = useMemo(() => {
+    if (effectiveEventId === DIRECT_EVENT_ID) return undefined;
     if (selectedLocalEvent) {
       return {
         id: selectedLocalEvent.id,
         title: selectedLocalEvent.title,
+        eventHash: selectedLocalEvent.eventHash,
         desc: selectedLocalEvent.description,
         v: selectedLocalEvent.venue,
         tags: selectedLocalEvent.tags,
+        startAt: selectedLocalEvent.startAt,
+        endAt: selectedLocalEvent.endAt,
+        url: selectedLocalEvent.eventUrl ?? selectedLocalEvent.lumaUrl,
       };
     }
     if (incoming?.e?.id === effectiveEventId) return incoming.e;
@@ -174,12 +186,16 @@ export function MutualDropSheet({
       return {
         id: activeEvent.id,
         title: activeEvent.title,
+        eventHash: activeEvent.eventHash,
         desc: activeEvent.description,
         v: activeEvent.venue,
         tags: activeEvent.tags,
+        startAt: activeEvent.startAt,
+        endAt: activeEvent.endAt,
+        url: activeEvent.eventUrl ?? activeEvent.lumaUrl,
       };
     }
-    return incoming?.e;
+    return undefined;
   }, [selectedLocalEvent, incoming?.e, activeEvent, effectiveEventId]);
 
   const eventOptions = useMemo(() => {
@@ -188,23 +204,23 @@ export function MutualDropSheet({
       title: ev.title,
       cardOverride: Boolean(ev.cardOverride),
     }));
-    // Keep the incoming remote event selectable ONLY if it is genuinely distinct from existing local events,
-    // or if the user explicitly wants to split a fuzzy match into a separate event.
+    // Keep the incoming remote event selectable when it has no strong local match
+    // (or when the user wants to split a fuzzy match into a separate event).
     if (
       incoming?.e?.id &&
       !list.some((ev) => ev.id === incoming.e!.id) &&
       (!matchedIncoming || matchedIncoming.reason === 'fuzzy')
     ) {
-      list.push({
+      list.unshift({
         id: incoming.e.id,
-        title: `New: ${incoming.e.title}`,
+        title: `Add event: ${incoming.e.title}`,
         cardOverride: false,
       });
     }
-    if (effectiveEventId && !list.some((ev) => ev.id === effectiveEventId)) {
+    if (effectiveEventId && effectiveEventId !== DIRECT_EVENT_ID && !list.some((ev) => ev.id === effectiveEventId)) {
       const fallbackTitle =
         incoming?.e?.id === effectiveEventId
-          ? incoming.e.title
+          ? `Add event: ${incoming.e.title}`
           : activeEvent?.id === effectiveEventId
             ? activeEvent.title
             : '';
@@ -218,6 +234,11 @@ export function MutualDropSheet({
         });
       }
     }
+    list.push({
+      id: DIRECT_EVENT_ID,
+      title: DIRECT_EVENT_TITLE,
+      cardOverride: false,
+    });
     return list;
   }, [events, effectiveEventId, incoming?.e, activeEvent, matchedIncoming]);
 
@@ -273,9 +294,15 @@ export function MutualDropSheet({
       effectiveProfile,
       sessionId,
       selectedEventContext,
-      { hs: effectiveHs, ack: true }
+      { hs: effectiveHs, ack: true },
+      { compact: true }
     );
-    QRCode.toDataURL(buildDropUrl(token), { width: 208, margin: 1 })
+    QRCode.toDataURL(buildDropUrl(token), {
+      scale: 6,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#141413', light: '#FFFFFF' },
+    })
       .then((qr) => {
         if (!cancelled) setReturnQr(qr);
       })
@@ -289,11 +316,13 @@ export function MutualDropSheet({
   if (!incoming) return null;
 
   const eventLabel =
-    selectedLocalEvent?.title ||
-    (incoming.e?.id === effectiveEventId ? incoming.e.title : '') ||
-    activeEvent?.title ||
-    incoming.e?.title ||
-    'Event';
+    effectiveEventId === DIRECT_EVENT_ID
+      ? DIRECT_EVENT_TITLE
+      : selectedLocalEvent?.title ||
+        (incoming.e?.id === effectiveEventId ? incoming.e.title : '') ||
+        activeEvent?.title ||
+        incoming.e?.title ||
+        DIRECT_EVENT_TITLE;
 
   const existingPortfolio = existingConnection
     ? sanitizeExternalUrl(existingConnection.portfolioUrl)
@@ -326,6 +355,10 @@ export function MutualDropSheet({
 
   const handleReciprocateAndUnlock = async () => {
     await onSaveAndReciprocate(note.trim(), selectedTopics, effectiveHs, effectiveEventId || undefined);
+    // Commit default active event only on explicit confirm, never while browsing the dropdown.
+    if (effectiveEventId && effectiveEventId !== DIRECT_EVENT_ID && effectiveEventId === incoming.e?.id) {
+      void onSetDefaultEvent?.(effectiveEventId);
+    }
     vibrateNfcDone();
     setUnlocked(true);
   };
@@ -342,36 +375,19 @@ export function MutualDropSheet({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center">
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center animate-ft-backdrop">
       <div
+        ref={drag.sheetRef}
         style={{
+          ...drag.panelStyle,
           backgroundColor: 'var(--ft-sheet-bg)',
           color: 'var(--ft-fg)',
           borderColor: 'var(--ft-line)',
         }}
-        className="liquid-sheet w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto"
+        className="liquid-sheet relative w-full max-w-md rounded-t-3xl sm:rounded-3xl border shadow-2xl px-5 pb-5 pt-6 space-y-4 max-h-[92dvh] overflow-y-auto animate-ft-sheet-up"
       >
-        <div style={{ borderColor: 'var(--ft-line)' }} className="flex items-center justify-between border-b border-dashed pb-3">
-          <div style={{ color: 'var(--ft-fg-muted)' }} className="font-mono-tech text-[11px] flex items-center gap-1.5">
-            {existingConnection ? (
-              <CheckCircle2 style={{ color: 'var(--ft-success)' }} className="w-3.5 h-3.5" />
-            ) : unlocked ? (
-              <ShieldCheck style={{ color: 'var(--ft-success)' }} className="w-3.5 h-3.5" />
-            ) : (
-              <Lock style={{ color: 'var(--ft-warning)' }} className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {existingConnection
-                ? `${existingConnection.eventTitle || eventLabel} · Saved profile`
-                : `${eventLabel} · ${unlocked ? 'Mutual Unlocked' : 'Locked until both share'}`}
-            </span>
-            {!existingConnection && !unlocked && (
-              <InfoTooltip
-                label="Why details are locked"
-                text="Role, links, portfolio, and socials stay hidden until you share your card back."
-              />
-            )}
-          </div>
+        <SheetGrabber drag={drag} />
+        <div className="flex items-center justify-end">
           <button type="button" onClick={onClose} aria-label="Close" className="p-1 rounded-full hover:bg-black/5">
             <X className="w-4 h-4" />
           </button>
@@ -487,7 +503,7 @@ export function MutualDropSheet({
                     }}
                     className="px-3 py-1.5 rounded-full border text-xs inline-flex items-center gap-1.5 hover:brightness-95 transition"
                   >
-                    <Twitter className="w-3.5 h-3.5" />
+                    <XIcon className="w-3.5 h-3.5" />
                     X
                   </a>
                 )}
@@ -641,7 +657,7 @@ export function MutualDropSheet({
               </div>
             )}
 
-            {/* Masked Preview — Details hidden until user shares back */}
+            {/* Masked Preview  Details hidden until user shares back */}
             <div
               style={{
                 backgroundColor: 'var(--ft-surface-raised)',
@@ -692,7 +708,6 @@ export function MutualDropSheet({
                     onChange={(e) => {
                       const nextEventId = e.target.value;
                       setEventSelection({ sheetKey, eventId: nextEventId });
-                      void onSetDefaultEvent?.(nextEventId);
                     }}
                     style={{
                       backgroundColor: 'var(--ft-surface-raised)',
@@ -713,6 +728,13 @@ export function MutualDropSheet({
                   </select>
                 </div>
               )}
+              {incoming.e &&
+                !selectedLocalEvent &&
+                effectiveEventId === incoming.e.id && (
+                  <p style={{ color: 'var(--ft-accent)' }} className="font-mono-tech text-[10px] px-1">
+                    New event &ldquo;{incoming.e.title}&rdquo; will be added automatically when you unlock.
+                  </p>
+                )}
               {incoming.e &&
                 selectedLocalEvent &&
                 matchedIncoming?.reason === 'fuzzy' &&
@@ -842,7 +864,7 @@ export function MutualDropSheet({
                   }}
                   className="px-2.5 py-1 rounded-full border text-xs flex items-center gap-1"
                 >
-                  <Twitter className="w-3 h-3" /> X
+                  <XIcon className="w-3 h-3" /> X
                 </a>
               )}
               {formatSocialUrl('github', incoming.s?.gh) && (

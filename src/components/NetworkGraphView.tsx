@@ -1,19 +1,37 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation } from 'd3-force';
 import {
   ArrowUpDown,
-  CheckCircle2,
-  List,
-  Lock,
   Minus,
   Move,
   Plus,
+  RotateCcw,
   Search,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import type { ConnectEvent, Connection } from '../db/database';
+import {
+  deleteAppState,
+  getAppState,
+  setAppState,
+  type ConnectEvent,
+  type Connection,
+} from '../db/database';
+import { connectionBelongsToEvent } from '../lib/eventMatch';
+import {
+  getMovableClusterIds,
+  getNodeCollisionRadius,
+  getNodeVisualRadius,
+  mergeNodePositions,
+  resolveNodeCollisions,
+  sanitizeNodePositions,
+  type LayoutEdgeLike,
+  type NodePositionsMap,
+} from '../lib/graphLayout';
 import { maskName } from '../lib/validation';
+
+const GRAPH_POSITIONS_KEY = 'graph_node_positions';
+const DRAG_THRESHOLD_PX = 4;
 
 interface NetworkGraphViewProps {
   events: ConnectEvent[];
@@ -39,12 +57,25 @@ interface GraphNode {
   conn?: Connection;
   x?: number;
   y?: number;
+  fx?: number | null;
+  fy?: number | null;
 }
 
 interface GraphLink {
   source: string | GraphNode;
   target: string | GraphNode;
-  kind: 'event' | 'tag';
+  kind: 'event';
+}
+
+interface ActiveNodeDrag {
+  pointerId: number;
+  nodeId: string;
+  clusterIds: string[];
+  clusterSet: Set<string>;
+  startScreen: { x: number; y: number };
+  startWorld: { x: number; y: number };
+  allStartPositions: NodePositionsMap;
+  hasMoved: boolean;
 }
 
 export function NetworkGraphView({
@@ -74,19 +105,59 @@ export function NetworkGraphView({
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
-  const [showListDrawer, setShowListDrawer] = useState(false);
 
   const [zoom, setZoom] = useState(1.0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [savedPositions, setSavedPositions] = useState<NodePositionsMap>({});
+  const [clusterMoveEnabled, setClusterMoveEnabled] = useState(true);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [draggingClusterIds, setDraggingClusterIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [layoutVersion, setLayoutVersion] = useState(0);
 
-  // Multi-pointer tracking for 1-finger pan + 2-finger pinch zoom
+  // Multi-pointer tracking for node drag, 1-finger pan, and 2-finger pinch zoom
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef<number>(1.0);
   const movedRef = useRef(false);
   const lastSingleRef = useRef<{ x: number; y: number } | null>(null);
+  const livePositionsRef = useRef<NodePositionsMap>({});
+  const savedPositionsRef = useRef<NodePositionsMap>({});
+  const activeDragRef = useRef<ActiveNodeDrag | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    savedPositionsRef.current = savedPositions;
+  }, [savedPositions]);
+
+  useEffect(() => {
+    let active = true;
+    void getAppState<unknown>(GRAPH_POSITIONS_KEY).then((raw) => {
+      if (!active) return;
+      const clean = sanitizeNodePositions(raw);
+      if (Object.keys(clean).length > 0) {
+        savedPositionsRef.current = clean;
+        setSavedPositions(clean);
+      }
+    });
+    return () => {
+      active = false;
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
+
+  const persistPositions = useCallback((resolved: NodePositionsMap) => {
+    const merged = mergeNodePositions(savedPositionsRef.current, resolved);
+    savedPositionsRef.current = merged;
+    setSavedPositions(merged);
+    void setAppState(GRAPH_POSITIONS_KEY, merged);
+  }, []);
+
+  const hasCustomPositions = Object.keys(savedPositions).length > 0;
 
   useEffect(() => {
     setEventFilter(initialEventFilter);
@@ -107,18 +178,19 @@ export function NetworkGraphView({
   }, [events, connections]);
 
   const filteredConnections = useMemo(() => {
+    const eventsById = new Map(events.map((e) => [e.id, e]));
     const filtered = connections.filter((c) => {
-      if (eventFilter && c.eventId !== eventFilter) return false;
+      if (eventFilter && !connectionBelongsToEvent(c, eventFilter)) return false;
       if (statusFilter === 'mutual' && c.handshakeStatus !== 'mutual') return false;
       if (statusFilter === 'pending' && c.handshakeStatus === 'mutual') return false;
       if (tagFilter) {
-        const ev = events.find((e) => e.id === c.eventId);
+        const ev = eventsById.get(c.eventId);
         const hasTag = c.skills.includes(tagFilter) || Boolean(ev?.tags?.includes(tagFilter));
         if (!hasTag) return false;
       }
       if (searchQuery) {
         const q = searchQuery.toLowerCase();
-        const ev = events.find((e) => e.id === c.eventId);
+        const ev = eventsById.get(c.eventId);
         const isMutual = c.handshakeStatus === 'mutual';
         const hit =
           (isMutual && c.name.toLowerCase().includes(q)) ||
@@ -149,12 +221,12 @@ export function NetworkGraphView({
     });
   }, [connections, events, eventFilter, statusFilter, tagFilter, searchQuery, sortMode]);
 
-  const { nodes, links, nodeMap } = useMemo(() => {
+  const { nodes, links, layoutEdges, nodeMap } = useMemo(() => {
     const evNodeMap = new Map<string, GraphNode>();
     events.forEach((ev) => {
       if (eventFilter && ev.id !== eventFilter) return;
       if (tagFilter && !ev.tags?.includes(tagFilter)) {
-        if (!filteredConnections.some((c) => c.eventId === ev.id)) return;
+        if (!filteredConnections.some((c) => connectionBelongsToEvent(c, ev.id))) return;
       }
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -163,7 +235,7 @@ export function NetworkGraphView({
           Boolean(ev.description?.toLowerCase().includes(q)) ||
           Boolean(ev.venue?.toLowerCase().includes(q)) ||
           Boolean(ev.tags?.some((t) => t.toLowerCase().includes(q)));
-        if (!evHit && !filteredConnections.some((c) => c.eventId === ev.id)) return;
+        if (!evHit && !filteredConnections.some((c) => connectionBelongsToEvent(c, ev.id))) return;
       }
       evNodeMap.set(ev.id, {
         id: `ev:${ev.id}`,
@@ -178,11 +250,10 @@ export function NetworkGraphView({
 
     const nList: GraphNode[] = Array.from(evNodeMap.values());
     const lList: GraphLink[] = [];
-    const personNodes: GraphNode[] = [];
 
     filteredConnections.forEach((c) => {
       const evKey = `ev:${c.eventId}`;
-      if (!evNodeMap.has(c.eventId)) {
+      if (!eventFilter && !evNodeMap.has(c.eventId)) {
         const fallbackEv: GraphNode = {
           id: evKey,
           kind: 'event',
@@ -206,64 +277,97 @@ export function NetworkGraphView({
         conn: c,
       };
       nList.push(pNode);
-      personNodes.push(pNode);
-      lList.push({ source: evKey, target: pNode.id, kind: 'event' });
-      const hub = evNodeMap.get(c.eventId);
-      if (hub) hub.degree += 1;
-    });
-
-    // O(n * k) skill-to-nodes index avoids O(n^2 * k^2) pairwise tag comparisons
-    const skillIndex = new Map<string, GraphNode[]>();
-    personNodes.forEach((node) => {
-      if (!node.isMutual || !node.skills?.length) return;
-      const seen = new Set<string>();
-      node.skills.forEach((rawSkill) => {
-        const key = rawSkill.trim().toLowerCase();
-        if (!key || seen.has(key)) return;
-        seen.add(key);
-        const bucket = skillIndex.get(key);
-        if (bucket) bucket.push(node);
-        else skillIndex.set(key, [node]);
+      const eventIds = Array.from(
+        new Set([c.eventId, ...(c.meetings?.map((m) => m.eventId) ?? [])])
+      );
+      eventIds.forEach((evId) => {
+        if (eventFilter && evId !== eventFilter) return;
+        const targetKey = `ev:${evId}`;
+        if (!evNodeMap.has(evId)) return;
+        lList.push({ source: targetKey, target: pNode.id, kind: 'event' });
+        const hub = evNodeMap.get(evId);
+        if (hub) hub.degree += 1;
       });
     });
-    const linkedPairs = new Set<string>();
-    skillIndex.forEach((group) => {
-      for (let i = 0; i < group.length; i += 1) {
-        for (let j = i + 1; j < group.length; j += 1) {
-          const a = group[i];
-          const b = group[j];
-          const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-          if (linkedPairs.has(pairKey)) continue;
-          linkedPairs.add(pairKey);
-          lList.push({ source: a.id, target: b.id, kind: 'tag' });
-          a.degree += 1;
-          b.degree += 1;
-        }
+
+    const pinnedSavedIds = new Set<string>();
+    nList.forEach((n) => {
+      const saved = savedPositions[n.id];
+      if (saved) {
+        n.x = saved.x;
+        n.y = saved.y;
+        n.fx = saved.x;
+        n.fy = saved.y;
+        pinnedSavedIds.add(n.id);
       }
     });
+
+    const hasUnsavedNodes = pinnedSavedIds.size < nList.length;
 
     const sim = forceSimulation<GraphNode>(nList)
       .force(
         'link',
         forceLink<GraphNode, GraphLink>(lList)
           .id((d) => d.id)
-          .distance((l) => (l.kind === 'event' ? 95 : 130))
-          .strength((l) => (l.kind === 'event' ? 0.7 : 0.15))
+          .distance(95)
+          .strength(0.7)
       )
       .force('charge', forceManyBody().strength(-240))
-      .force('collide', forceCollide<GraphNode>().radius((d) => (d.kind === 'event' ? 32 : 20)))
+      .force(
+        'collide',
+        forceCollide<GraphNode>()
+          .radius((d) => getNodeCollisionRadius(d) + 2)
+          .iterations(3)
+      )
       .force('center', forceCenter(0, 0))
       .stop();
 
-    for (let i = 0; i < 160; i += 1) sim.tick();
+    if (hasUnsavedNodes) {
+      for (let i = 0; i < 160; i += 1) sim.tick();
+    } else {
+      // Resolve link source/target string IDs to node references without altering saved positions.
+      sim.tick(0);
+    }
+
+    // Release fixed flags and run a collision pass so newly added nodes never overlap saved ones.
+    nList.forEach((n) => {
+      n.fx = null;
+      n.fy = null;
+    });
+    const resolved = resolveNodeCollisions(nList, pinnedSavedIds);
+    nList.forEach((n) => {
+      const pos = resolved[n.id];
+      if (pos) {
+        n.x = pos.x;
+        n.y = pos.y;
+      }
+    });
+
+    const edgeList: LayoutEdgeLike[] = lList.map((l) => ({
+      sourceId: typeof l.source === 'string' ? l.source : l.source.id,
+      targetId: typeof l.target === 'string' ? l.target : l.target.id,
+      kind: l.kind,
+    }));
 
     const map = new Map<string, GraphNode>();
     nList.forEach((n) => map.set(n.id, n));
 
-    return { nodes: nList, links: lList, nodeMap: map };
-  }, [events, filteredConnections, eventFilter, tagFilter, searchQuery]);
+    return { nodes: nList, links: lList, layoutEdges: edgeList, nodeMap: map };
+  }, [events, filteredConnections, eventFilter, tagFilter, searchQuery, savedPositions]);
 
-  const activeFocusId = hoveredNodeId || selectedNodeId;
+  // Keep live drag positions synchronized with computed layout whenever no drag is active.
+  useEffect(() => {
+    if (activeDragRef.current) return;
+    const next: NodePositionsMap = {};
+    nodes.forEach((n) => {
+      if (n.x != null && n.y != null) {
+        next[n.id] = { x: n.x, y: n.y };
+      }
+    });
+    livePositionsRef.current = next;
+  }, [nodes]);
+
+  const activeFocusId = draggingNodeId || hoveredNodeId || selectedNodeId;
   const selectedNode = selectedNodeId ? nodeMap.get(selectedNodeId) ?? null : null;
 
   useEffect(() => {
@@ -309,7 +413,6 @@ export function NetworkGraphView({
     const labelColor = token('--ft-fg', isDark ? '#E2E8F0' : '#141413');
     const subColor = token('--ft-fg-muted', isDark ? '#94A3B8' : '#57534E');
     const edgeBase = isDark ? 'rgba(148,163,184,0.28)' : 'rgba(29,78,216,0.24)';
-    const edgeTag = isDark ? 'rgba(148,163,184,0.14)' : 'rgba(5,150,105,0.22)';
     const edgeDim = isDark ? 'rgba(148,163,184,0.07)' : 'rgba(20,20,19,0.07)';
 
     ctx.fillStyle = bg;
@@ -334,40 +437,36 @@ export function NetworkGraphView({
     links.forEach((l) => {
       const s = l.source as GraphNode;
       const t = l.target as GraphNode;
-      if (s.x == null || s.y == null || t.x == null || t.y == null) return;
+      const sp = livePositionsRef.current[s.id] ?? (s.x != null && s.y != null ? { x: s.x, y: s.y } : null);
+      const tp = livePositionsRef.current[t.id] ?? (t.x != null && t.y != null ? { x: t.x, y: t.y } : null);
+      if (!sp || !tp) return;
+      const inDraggedCluster = draggingClusterIds.has(s.id) && draggingClusterIds.has(t.id);
       const isHighlighted =
-        activeFocusId != null && (s.id === activeFocusId || t.id === activeFocusId);
+        inDraggedCluster ||
+        (activeFocusId != null && (s.id === activeFocusId || t.id === activeFocusId));
       const dimmed = activeFocusId != null && !isHighlighted;
 
       ctx.beginPath();
-      ctx.setLineDash(l.kind === 'tag' ? [3 / zoom, 4 / zoom] : []);
-      ctx.moveTo(s.x, s.y);
-      ctx.lineTo(t.x, t.y);
+      ctx.moveTo(sp.x, sp.y);
+      ctx.lineTo(tp.x, tp.y);
       ctx.lineWidth = (isHighlighted ? 1.8 : 1.0) / zoom;
-      ctx.strokeStyle = isHighlighted
-        ? l.kind === 'event'
-          ? eventColor
-          : mutualColor
-        : dimmed
-          ? edgeDim
-          : l.kind === 'event'
-            ? edgeBase
-            : edgeTag;
+      ctx.strokeStyle = isHighlighted ? eventColor : dimmed ? edgeDim : edgeBase;
       ctx.stroke();
     });
-    ctx.setLineDash([]);
 
     nodes.forEach((n) => {
-      if (n.x == null || n.y == null) return;
+      const pos = livePositionsRef.current[n.id] ?? (n.x != null && n.y != null ? { x: n.x, y: n.y } : null);
+      if (!pos) return;
       const isEvent = n.kind === 'event';
       const isFocused = activeFocusId === n.id;
-      const isNeighbor = neighborIds.has(n.id);
+      const isInDragCluster = draggingClusterIds.has(n.id);
+      const isNeighbor = neighborIds.has(n.id) || isInDragCluster;
       const dimmed = activeFocusId != null && !isNeighbor;
-      const baseR = isEvent ? Math.min(18, 9.5 + n.degree * 1.1) : 6.5;
+      const baseR = getNodeVisualRadius(n);
       const r = isFocused ? baseR + 2 : baseR;
 
-      if ((isEvent || isFocused) && !dimmed) {
-        const grad = ctx.createRadialGradient(n.x, n.y, r * 0.4, n.x, n.y, r * 2.2);
+      if ((isEvent || isFocused || isInDragCluster) && !dimmed) {
+        const grad = ctx.createRadialGradient(pos.x, pos.y, r * 0.4, pos.x, pos.y, r * 2.2);
         grad.addColorStop(
           0,
           isEvent
@@ -381,12 +480,23 @@ export function NetworkGraphView({
         grad.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(n.x, n.y, r * 2.2, 0, Math.PI * 2);
+        ctx.arc(pos.x, pos.y, r * 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
 
+      if (isInDragCluster) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.setLineDash([4 / zoom, 3 / zoom]);
+        ctx.arc(pos.x, pos.y, r + 5 / zoom, 0, Math.PI * 2);
+        ctx.lineWidth = 1.4 / zoom;
+        ctx.strokeStyle = isEvent ? eventColor : n.isMutual ? mutualColor : pendingColor;
+        ctx.stroke();
+        ctx.restore();
+      }
+
       ctx.beginPath();
-      ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+      ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
       ctx.fillStyle = isEvent ? eventColor : n.isMutual ? mutualColor : pendingColor;
       ctx.globalAlpha = dimmed ? 0.25 : 1;
       ctx.fill();
@@ -400,29 +510,65 @@ export function NetworkGraphView({
         ctx.font = `${isEvent ? '600 12px' : '500 10.5px'} "DM Sans", sans-serif`;
         ctx.fillStyle = labelColor;
         ctx.textAlign = 'center';
-        ctx.fillText(n.label, n.x, n.y + r + 13);
+        ctx.fillText(n.label, pos.x, pos.y + r + 13);
       }
       if (!dimmed && !isEvent && (isFocused || zoom >= 1.35) && n.sublabel) {
         ctx.font = '400 9px "IBM Plex Mono", monospace';
         ctx.fillStyle = subColor;
-        ctx.fillText(n.sublabel.slice(0, 28), n.x, n.y + r + 24);
+        ctx.fillText(n.sublabel.slice(0, 28), pos.x, pos.y + r + 24);
       }
     });
 
     ctx.restore();
-  }, [nodes, links, zoom, pan, activeFocusId, neighborIds, isDark]);
+  }, [nodes, links, zoom, pan, activeFocusId, neighborIds, draggingClusterIds, isDark, layoutVersion]);
 
-  const hitTest = (clientX: number, clientY: number): GraphNode | undefined => {
+  const clientToWorld = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
-    if (!canvas) return undefined;
+    if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
-    const wx = (clientX - rect.left - rect.width / 2 - pan.x) / zoom;
-    const wy = (clientY - rect.top - rect.height / 2 - pan.y) / zoom;
-    return nodes.find((n) => {
-      if (n.x == null || n.y == null) return false;
-      const r = n.kind === 'event' ? 20 : 14;
-      return Math.hypot(wx - n.x, wy - n.y) <= r;
+    return {
+      x: (clientX - rect.left - rect.width / 2 - pan.x) / zoom,
+      y: (clientY - rect.top - rect.height / 2 - pan.y) / zoom,
+    };
+  };
+
+  const hitTest = (clientX: number, clientY: number, pointerType = 'mouse'): GraphNode | undefined => {
+    const world = clientToWorld(clientX, clientY);
+    if (!world) return undefined;
+    const touchPad = pointerType === 'touch' ? 8 / zoom : 0;
+    let best: GraphNode | undefined;
+    let bestDist = Infinity;
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      const n = nodes[i];
+      const pos = livePositionsRef.current[n.id] ?? (n.x != null && n.y != null ? { x: n.x, y: n.y } : null);
+      if (!pos) continue;
+      const baseHit = n.kind === 'event' ? getNodeVisualRadius(n) + 8 : 14;
+      const r = baseHit + touchPad;
+      const dist = Math.hypot(world.x - pos.x, world.y - pos.y);
+      if (dist <= r && (dist < bestDist - 1 || (Math.abs(dist - bestDist) <= 1 && n.kind === 'person' && best?.kind === 'event'))) {
+        best = n;
+        bestDist = dist;
+      }
+    }
+    return best;
+  };
+
+  const scheduleRedraw = () => {
+    if (rafIdRef.current !== null) return;
+    rafIdRef.current = window.requestAnimationFrame(() => {
+      rafIdRef.current = null;
+      setLayoutVersion((v) => v + 1);
     });
+  };
+
+  const resetLayout = () => {
+    activeDragRef.current = null;
+    setDraggingNodeId(null);
+    setDraggingClusterIds(new Set());
+    setSavedPositions({});
+    savedPositionsRef.current = {};
+    livePositionsRef.current = {};
+    void deleteAppState(GRAPH_POSITIONS_KEY);
   };
 
   const resetFilters = () => {
@@ -449,7 +595,6 @@ export function NetworkGraphView({
           type="button"
           onClick={() => {
             setShowFilters((v) => !v);
-            setShowListDrawer(false);
           }}
           className={`pointer-events-auto h-9 px-3.5 rounded-full border shadow-sm backdrop-blur-md text-xs font-mono-tech flex items-center gap-1.5 transition ${
             showFilters || activeFilterCount > 0
@@ -465,20 +610,18 @@ export function NetworkGraphView({
             </span>
           )}
         </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setShowListDrawer((v) => !v);
-            setShowFilters(false);
-          }}
-          className={`pointer-events-auto h-9 px-3 rounded-full border shadow-sm backdrop-blur-md text-xs font-mono-tech flex items-center gap-1.5 transition ${
-            showListDrawer ? 'bg-[var(--ft-accent)] text-[var(--ft-bg)] border-[var(--ft-accent)]' : surfaceClass
-          }`}
-        >
-          <List className="w-3.5 h-3.5" />
-          List ({filteredConnections.length})
-        </button>
+        {hasCustomPositions && (
+          <button
+            type="button"
+            onClick={resetLayout}
+            aria-label="Reset layout"
+            title="Reset saved node layout"
+            className={`pointer-events-auto h-9 px-3 rounded-full border shadow-sm backdrop-blur-md text-xs font-mono-tech flex items-center gap-1.5 transition ${surfaceClass}`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset layout
+          </button>
+        )}
       </div>
       )}
 
@@ -509,7 +652,7 @@ export function NetworkGraphView({
 
           {/* Search */}
           <div
-            className="flex items-center gap-2 h-9 px-3 rounded-xl border bg-[var(--ft-surface-raised)] border-[var(--ft-line)]"
+            className="flex items-center gap-2 h-9 px-3 rounded-xl border bg-[var(--ft-surface-raised)] border-[var(--ft-line)] focus-within:border-[var(--ft-accent)] focus-within:ring-2 focus-within:ring-[var(--ft-accent-soft)] transition"
           >
             <Search className="w-3.5 h-3.5 opacity-60" />
             <input
@@ -618,7 +761,7 @@ export function NetworkGraphView({
         </div>
       )}
 
-      {/* Multi-touch Pinch-Zoom & Pan Canvas */}
+      {/* Multi-touch Pinch-Zoom, Pan & Node Drag Canvas */}
       <canvas
         ref={canvasRef}
         onPointerDown={(e) => {
@@ -626,9 +769,47 @@ export function NetworkGraphView({
           pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
           movedRef.current = false;
           if (pointersRef.current.size === 1) {
-            lastSingleRef.current = { x: e.clientX, y: e.clientY };
+            const hit = hitTest(e.clientX, e.clientY, e.pointerType);
+            const worldPt = clientToWorld(e.clientX, e.clientY);
+            if (hit && worldPt) {
+              const clusterIds = getMovableClusterIds(
+                hit.id,
+                nodeMap,
+                layoutEdges,
+                clusterMoveEnabled
+              );
+              const allStartPositions: NodePositionsMap = {};
+              nodes.forEach((n) => {
+                const pos =
+                  livePositionsRef.current[n.id] ??
+                  (n.x != null && n.y != null ? { x: n.x, y: n.y } : { x: 0, y: 0 });
+                allStartPositions[n.id] = { x: pos.x, y: pos.y };
+              });
+              activeDragRef.current = {
+                pointerId: e.pointerId,
+                nodeId: hit.id,
+                clusterIds,
+                clusterSet: new Set(clusterIds),
+                startScreen: { x: e.clientX, y: e.clientY },
+                startWorld: worldPt,
+                allStartPositions,
+                hasMoved: false,
+              };
+              lastSingleRef.current = null;
+            } else {
+              activeDragRef.current = null;
+              lastSingleRef.current = { x: e.clientX, y: e.clientY };
+            }
             pinchStartDistRef.current = null;
           } else if (pointersRef.current.size === 2) {
+            if (activeDragRef.current) {
+              if (activeDragRef.current.hasMoved) {
+                persistPositions(livePositionsRef.current);
+              }
+              activeDragRef.current = null;
+              setDraggingNodeId(null);
+              setDraggingClusterIds(new Set());
+            }
             const pts = Array.from(pointersRef.current.values());
             pinchStartDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
             pinchStartZoomRef.current = zoom;
@@ -637,12 +818,40 @@ export function NetworkGraphView({
         onPointerMove={(e) => {
           if (pointersRef.current.has(e.pointerId)) {
             pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+            const drag = activeDragRef.current;
             if (pointersRef.current.size === 2 && pinchStartDistRef.current) {
               const pts = Array.from(pointersRef.current.values());
               const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
               const factor = dist / pinchStartDistRef.current;
               setZoom(Math.min(2.8, Math.max(0.4, pinchStartZoomRef.current * factor)));
               movedRef.current = true;
+            } else if (drag && drag.pointerId === e.pointerId) {
+              const screenDist = Math.hypot(
+                e.clientX - drag.startScreen.x,
+                e.clientY - drag.startScreen.y
+              );
+              if (!drag.hasMoved && screenDist < DRAG_THRESHOLD_PX) return;
+              if (!drag.hasMoved) {
+                drag.hasMoved = true;
+                movedRef.current = true;
+                setDraggingNodeId(drag.nodeId);
+                setDraggingClusterIds(new Set(drag.clusterIds));
+                setSelectedNodeId(drag.nodeId);
+                if (showFilters) setShowFilters(false);
+              }
+              const currWorld = clientToWorld(e.clientX, e.clientY);
+              if (!currWorld) return;
+              const dx = currWorld.x - drag.startWorld.x;
+              const dy = currWorld.y - drag.startWorld.y;
+              const working = nodes.map((n) => {
+                const base = drag.allStartPositions[n.id] ?? { x: n.x ?? 0, y: n.y ?? 0 };
+                if (drag.clusterSet.has(n.id)) {
+                  return { id: n.id, kind: n.kind, degree: n.degree, x: base.x + dx, y: base.y + dy };
+                }
+                return { id: n.id, kind: n.kind, degree: n.degree, x: base.x, y: base.y };
+              });
+              livePositionsRef.current = resolveNodeCollisions(working, drag.clusterSet);
+              scheduleRedraw();
             } else if (pointersRef.current.size === 1 && lastSingleRef.current) {
               const dx = e.clientX - lastSingleRef.current.x;
               const dy = e.clientY - lastSingleRef.current.y;
@@ -651,11 +860,13 @@ export function NetworkGraphView({
               setPan((p) => ({ x: p.x + dx, y: p.y + dy }));
             }
           } else {
-            const hit = hitTest(e.clientX, e.clientY);
+            const hit = hitTest(e.clientX, e.clientY, e.pointerType);
             setHoveredNodeId(hit?.id ?? null);
           }
         }}
         onPointerUp={(e) => {
+          const drag = activeDragRef.current;
+          const wasNodeDrag = drag != null && drag.pointerId === e.pointerId;
           const wasSingleTap = pointersRef.current.size === 1 && !movedRef.current;
           pointersRef.current.delete(e.pointerId);
           if (pointersRef.current.size < 2) pinchStartDistRef.current = null;
@@ -665,17 +876,39 @@ export function NetworkGraphView({
           } else {
             lastSingleRef.current = null;
           }
+          if (wasNodeDrag && drag) {
+            activeDragRef.current = null;
+            setDraggingNodeId(null);
+            setDraggingClusterIds(new Set());
+            if (drag.hasMoved) {
+              persistPositions(livePositionsRef.current);
+              scheduleRedraw();
+            } else {
+              setSelectedNodeId(drag.nodeId);
+              if (showFilters) setShowFilters(false);
+            }
+            return;
+          }
           if (wasSingleTap) {
-            const hit = hitTest(e.clientX, e.clientY);
+            const hit = hitTest(e.clientX, e.clientY, e.pointerType);
             setSelectedNodeId(hit?.id ?? null);
             if (showFilters) setShowFilters(false);
           }
         }}
         onPointerCancel={(e) => {
+          const drag = activeDragRef.current;
+          if (drag && drag.pointerId === e.pointerId) {
+            if (drag.hasMoved) {
+              persistPositions(livePositionsRef.current);
+            }
+            activeDragRef.current = null;
+            setDraggingNodeId(null);
+            setDraggingClusterIds(new Set());
+          }
           pointersRef.current.delete(e.pointerId);
           if (pointersRef.current.size < 2) pinchStartDistRef.current = null;
         }}
-        className="w-full h-full touch-none cursor-grab active:cursor-grabbing"
+        className={`w-full h-full touch-none ${draggingNodeId ? 'cursor-grabbing' : hoveredNodeId ? 'cursor-grab' : 'cursor-grab active:cursor-grabbing'}`}
       />
 
       {/* Empty State */}
@@ -684,7 +917,7 @@ export function NetworkGraphView({
           <div className={`rounded-2xl border p-5 text-center max-w-xs space-y-1.5 shadow-sm ${surfaceClass}`}>
             <p className="font-display text-xl">No graph nodes yet</p>
             <p className="text-xs opacity-70">
-              Create an event and complete a QR/NFC handshake to grow your map.
+              Create an event and complete a handshake to grow your map.
             </p>
           </div>
         </div>
@@ -732,6 +965,7 @@ export function NetworkGraphView({
                 setSelectedNodeId(null);
               }}
               aria-label="Reset zoom"
+              title="Reset view"
               className={`w-9 h-9 rounded-xl border shadow-md flex items-center justify-center ${surfaceClass}`}
             >
               <Move className="w-4 h-4" />
@@ -740,63 +974,8 @@ export function NetworkGraphView({
         </>
       )}
 
-      {/* Sorted List Drawer */}
-      {showListDrawer && (
-        <div
-          className={`absolute inset-x-3 top-14 bottom-16 z-30 rounded-2xl border shadow-2xl p-3 flex flex-col backdrop-blur-md ${surfaceClass}`}
-        >
-          <div className="flex items-center justify-between pb-2 border-b border-current/10">
-            <span className="font-mono-tech text-[11px] opacity-80">
-              {filteredConnections.length} connections · sorted by {sortMode}
-            </span>
-            <button type="button" onClick={() => setShowListDrawer(false)}>
-              <X className="w-4 h-4 opacity-70" />
-            </button>
-          </div>
-          <div className="flex-1 overflow-y-auto divide-y divide-current/8 mt-1">
-            {filteredConnections.map((c) => {
-              const isMutual = c.handshakeStatus === 'mutual';
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => {
-                    setShowListDrawer(false);
-                    onSelectConnection(c);
-                  }}
-                  className="w-full py-2.5 px-1 text-left flex items-center justify-between gap-2 hover:bg-black/5 rounded-lg"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium flex items-center gap-1.5 truncate">
-                      {isMutual ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-[#059669] shrink-0" />
-                      ) : (
-                        <Lock className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
-                      )}
-                      {isMutual ? c.name : `${maskName(c.name)} (Pending)`}
-                    </p>
-                    <p className="font-mono-tech text-[10px] opacity-65 truncate">
-                      {c.eventTitle}
-                      {isMutual && c.headline ? ` · ${c.headline}` : ''}
-                    </p>
-                  </div>
-                  <span className="font-mono-tech text-[10px] text-[var(--ft-accent)] shrink-0">
-                    {isMutual ? 'Open' : 'Unlock'}
-                  </span>
-                </button>
-              );
-            })}
-            {filteredConnections.length === 0 && (
-              <p className="py-8 text-center text-xs opacity-60">
-                No matching connections for current filters.
-              </p>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Selected Node Inspector */}
-      {selectedNode && !showListDrawer && !showFilters && (
+      {selectedNode && !showFilters && (
         <div
           className={`absolute left-3 right-16 bottom-14 z-20 rounded-2xl border shadow-xl p-3 flex items-center justify-between gap-2 backdrop-blur-md ${surfaceClass}`}
         >
@@ -819,15 +998,34 @@ export function NetworkGraphView({
               {selectedNode.isMutual ? 'Open' : 'Unlock'}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={() => {
-                if (selectedNode.eventId) onOpenEvent(selectedNode.eventId);
-              }}
-              className="px-3 py-1.5 rounded-lg bg-[var(--ft-accent)] text-[var(--ft-bg)] text-xs font-medium shrink-0"
-            >
-              Open
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setClusterMoveEnabled((v) => !v)}
+                aria-pressed={clusterMoveEnabled}
+                title={
+                  clusterMoveEnabled
+                    ? 'Dragging this event moves its connected people too'
+                    : 'Dragging this event moves only the event node'
+                }
+                className={`px-2.5 py-1.5 rounded-lg border font-mono-tech text-[10px] shrink-0 transition ${
+                  clusterMoveEnabled
+                    ? 'border-[var(--ft-accent)] text-[var(--ft-accent)] bg-[var(--ft-accent-soft)]'
+                    : 'border-[var(--ft-line)] opacity-70'
+                }`}
+              >
+                {clusterMoveEnabled ? 'Cluster' : 'Solo'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedNode.eventId) onOpenEvent(selectedNode.eventId);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[var(--ft-accent)] text-[var(--ft-bg)] text-xs font-medium shrink-0"
+              >
+                Open
+              </button>
+            </div>
           )}
         </div>
       )}

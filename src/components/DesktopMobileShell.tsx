@@ -1,102 +1,82 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import QRCode from 'qrcode';
 import {
   ArrowDown,
+  CalendarDays,
   Download,
+  Github,
   Lock,
   Network,
   Palette,
   QrCode,
-  ScanLine,
-  ShieldCheck,
+  Rocket,
   Smartphone,
+  Sparkles,
   UserCheck,
   Users,
+  X,
 } from 'lucide-react';
 import { KineticText } from './KineticText';
 import { LanyardBackHook, LanyardFrontClasp, LanyardRibbon } from './LanyardStrap';
 import { usePendulumPhysics } from '../lib/usePendulumPhysics';
 import { usePwaInstall } from '../lib/usePwaInstall';
+import { maskName, type DropPayload } from '../lib/validation';
 import { TicketButton } from './ui/TicketButton';
+import { FaceToFaceStory } from './LandingStory';
 
 interface DesktopMobileShellProps {
   hasProfile: boolean;
+  incomingInvite?: DropPayload | null;
+  onDismissInvite?: () => void;
   children: ReactNode;
 }
 
 // Mobile-only app surface: desktop and tablet viewports at/above the ~750px
-// cutoff (Tailwind's md 768px boundary) never render the app — only the landing
+// cutoff (Tailwind's md 768px boundary) never render the app  only the landing
 // page with the phone QR handoff.
 const APP_MAX_WIDTH = 767;
 
 const FEATURES = [
   {
-    icon: ShieldCheck,
-    accent: 'text-[var(--ft-accent)]',
-    title: 'Instant mutual exchange',
-    detail:
-      'Swap via QR or Android Web NFC (shown only on supported devices). Contact details stay masked until both share back, with Wake Lock, haptics, and an instant Return QR.',
-  },
-  {
-    icon: UserCheck,
-    accent: 'text-[var(--ft-vermilion)]',
-    title: 'Smart event deduplication',
-    detail:
-      'Matches similar event titles and dates automatically, links remote IDs with zero duplicates, and gives you a one-tap Merge banner plus custom delete confirmations.',
-  },
-  {
     icon: Palette,
     accent: 'text-[var(--ft-accent)]',
-    title: 'Slow-motion lanyard card',
-    detail:
-      'Weighted hanging card with a transparent punch slot, Liquid Glass finish, 11 curated backgrounds, custom WebP upload, and auto-adapting contrast.',
+    title: 'Profile Card studio',
+    detail: 'A lanyard-style profile card with Liquid Glass, light and dark modes, and custom backgrounds.',
   },
   {
     icon: Users,
     accent: 'text-[var(--ft-fg)]',
-    title: 'Searchable connections vault',
-    detail:
-      'Tap any mutual card to open the full profile modal with links, follow-up toggles, and .vcf download. Filter all, mutual, or pending connections offline.',
+    title: 'Searchable Connections Vault',
+    detail: 'Every profile you collect is searchable and taggable, with notes, follow-ups, and one-tap .vcf export.',
+  },
+  {
+    icon: CalendarDays,
+    accent: 'text-[var(--ft-vermilion)]',
+    title: 'Events & deduplication',
+    detail: 'Add the events you’re going to, link connections to where you met, and merge duplicate people or events in one tap.',
   },
   {
     icon: Network,
     accent: 'text-[var(--ft-accent)]',
-    title: 'Pinch-zoom people mindmap',
-    detail:
-      'Interactive force graph linking events, people, and shared skills with collapsible Filters, Sort, Search, and List. Tap Open on any node to view their profile.',
+    title: 'People Connect Map',
+    detail: 'An interactive graph of events, people, and shared skills. Pinch to zoom, then tap Open to explore any node.',
   },
   {
-    icon: ScanLine,
+    icon: Sparkles,
     accent: 'text-[var(--ft-vermilion)]',
-    title: 'Full-screen scanner & Wrapped',
-    detail:
-      'Drag the QR scanner up to full screen or upload a QR image. Export a theme-aware 9:16 Event Wrapped PNG and validated JSON backup offline.',
-  },
-] as const;
-
-const STEPS = [
-  {
-    num: '01',
-    title: 'Create your profile',
-    detail:
-      'Add your name, role, links, and interests on your phone in under a minute. Zero login or cloud account required.',
+    title: 'Event Wrapped',
+    detail: 'Turn every event into a recap: who you met, the skills that stood out, and who you followed up with ready as a 9:16 story card.',
   },
   {
-    num: '02',
-    title: 'Connect face-to-face',
-    detail:
-      'Let them scan your QR or tap NFC on Android. Scan theirs back to unlock both profiles and save quick context.',
-  },
-  {
-    num: '03',
-    title: 'Keep every connection',
-    detail:
-      'Browse your searchable vault, zoom through your people mindmap, and export your contacts or backup anytime.',
+    icon: Smartphone,
+    accent: 'text-[var(--ft-accent)]',
+    title: 'Offline-ready PWA',
+    detail: 'No signup, no app store. Add Connect to your Android home screen and it still opens when the venue Wi-Fi drops.',
   },
 ] as const;
 
 const REVEAL_WORDS =
-  'No accounts. No cloud tracking. Every profile, note, and connection stays on your phone until you choose to share it.'.split(
+  'No accounts. No cloud tracking. Every profile, event, note, and connection stays on your phone until you choose to share it.'.split(
     ' '
   );
 
@@ -181,12 +161,17 @@ function TaglineReveal() {
 
 export function DesktopMobileShell({
   hasProfile,
+  incomingInvite,
+  onDismissInvite,
   children,
 }: DesktopMobileShellProps) {
   const [qrUrl, setQrUrl] = useState('');
   const { assemblyRef, cardRef, backHookRef, onPointerMove, onPointerLeave, flick } =
     usePendulumPhysics(true);
   const { canInstall, promptInstall } = usePwaInstall();
+  const footerRef = useRef<HTMLElement | null>(null);
+  const wordmarkWrapRef = useRef<HTMLDivElement | null>(null);
+  const wordmarkRef = useRef<HTMLDivElement | null>(null);
   const [entered, setEntered] = useState(
     () => typeof window !== 'undefined' && window.location.hash.includes('drop=')
   );
@@ -246,6 +231,81 @@ export function DesktopMobileShell({
       .catch(() => {});
   }, [isDesktop]);
 
+  // Fit the oversized footer wordmark to its container using the actual
+  // rendered font metrics (keeps "connect" fully visible with both the display
+  // font and slower/fallback fonts at every viewport size).
+  useLayoutEffect(() => {
+    if (showApp) return;
+    const wrap = wordmarkWrapRef.current;
+    const word = wordmarkRef.current;
+    if (!wrap || !word) return;
+
+    let raf = 0;
+    const fit = () => {
+      raf = 0;
+      const available = wrap.clientWidth * 0.94;
+      if (available <= 0) return;
+      word.style.fontSize = '100px';
+      const range = document.createRange();
+      range.selectNodeContents(word);
+      const natural = range.getBoundingClientRect().width / 100;
+      if (!natural) return;
+      word.style.fontSize = `${(available / natural).toFixed(2)}px`;
+    };
+    const schedule = () => {
+      if (!raf) raf = window.requestAnimationFrame(fit);
+    };
+
+    fit();
+    schedule();
+    window.addEventListener('resize', schedule);
+    document.fonts?.ready.then(schedule).catch(() => {});
+    document.fonts?.addEventListener?.('loadingdone', schedule);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', schedule);
+      document.fonts?.removeEventListener?.('loadingdone', schedule);
+    };
+  }, [showApp]);
+
+  // Scroll-scrubbed parallax on the oversized footer wordmark. Progress runs
+  // from the footer entering the viewport (0) to the page bottom (1).
+  useEffect(() => {
+    if (showApp) return;
+    const footer = footerRef.current;
+    const word = wordmarkRef.current;
+    if (!footer || !word) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      word.style.transform = '';
+      return;
+    }
+
+    let raf = 0;
+    const update = () => {
+      raf = 0;
+      const rect = footer.getBoundingClientRect();
+      const vh = window.innerHeight || 1;
+      const p = Math.min(1, Math.max(0, (vh - rect.top) / Math.max(1, rect.height)));
+      // Scrub bottom-to-top: the wordmark rises from below into place as the
+      // footer scrolls up, then settles at the page bottom.
+      const rise = (1 - p) * 84;
+      word.style.transform = `translate3d(0, ${rise.toFixed(1)}px, 0)`;
+    };
+
+    const schedule = () => {
+      if (!raf) raf = window.requestAnimationFrame(update);
+    };
+
+    update();
+    window.addEventListener('scroll', schedule, { passive: true });
+    window.addEventListener('resize', schedule);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      window.removeEventListener('scroll', schedule);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [showApp]);
+
   if (showApp) {
     return <>{children}</>;
   }
@@ -264,16 +324,77 @@ export function DesktopMobileShell({
         Skip to content
       </a>
 
+      {/* Incoming Connect QR Invite Popup (when someone scans a friend's QR without the app/profile) */}
+      {incomingInvite && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-3 left-3 right-3 sm:bottom-5 sm:left-auto sm:right-5 sm:w-[min(360px,calc(100vw-2.5rem))] z-50 pb-[env(safe-area-inset-bottom)] animate-ft-rise"
+        >
+          <div className="rounded-2xl border border-[var(--ft-line)] bg-[#FAF7F2] p-3.5 sm:p-4 shadow-[0_18px_48px_rgba(20,20,19,0.22),0_0_0_1px_rgba(255,255,255,0.75)_inset] space-y-3">
+            <div className="flex items-start justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-[var(--ft-accent-soft)] text-[var(--ft-accent)] flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="font-mono-tech text-[10px] uppercase tracking-wider text-[var(--ft-accent)] leading-tight">
+                    Connection invite
+                  </p>
+                  <p className="text-sm font-semibold leading-snug text-[var(--ft-fg)] truncate">
+                    {maskName(incomingInvite.n)} is waiting to connect
+                  </p>
+                </div>
+              </div>
+              {onDismissInvite && (
+                <button
+                  type="button"
+                  onClick={onDismissInvite}
+                  aria-label="Dismiss connection invite"
+                  className="p-1.5 -mr-1 -mt-1 rounded-full text-[var(--ft-fg-muted)] hover:bg-black/5 active:scale-95 transition shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--ft-fg-muted)]">
+              {incomingInvite.e?.title ? (
+                <>
+                  They shared their pass for{' '}
+                  <strong className="text-[var(--ft-fg)]">{incomingInvite.e.title}</strong>.
+                </>
+              ) : (
+                'They shared a Direct Connection pass with you.'
+              )}{' '}
+              {isDesktop
+                ? 'Scan the QR code on your phone to create your card & unlock their profile.'
+                : 'Create your free card to unlock their full profile.'}
+            </p>
+            <TicketButton
+              type="button"
+              variant="cobalt"
+              onClick={() => {
+                if (isDesktop) {
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  return;
+                }
+                setEntered(true);
+              }}
+              className="w-full h-11 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)]"
+            >
+              Let's Connect
+            </TicketButton>
+          </div>
+        </div>
+      )}
+
       {/* Fixed Flat Ink Wash Backdrop */}
       <div aria-hidden="true" className="fixed inset-0 pointer-events-none select-none z-0">
         <img
-          src="/backgrounds/bg-ink-landscape.webp"
+          src="/backgrounds/bg-01-ink-landscape.webp"
           alt=""
           className="w-full h-full object-cover opacity-55"
         />
-        {/* Subtle soft ambient glows behind glass cards */}
-        <div className="hidden md:block absolute top-24 right-[14%] w-72 h-72 rounded-full bg-[var(--ft-accent)]/14 blur-3xl" />
-        <div className="hidden md:block absolute bottom-20 left-[12%] w-80 h-80 rounded-full bg-[#E14B32]/10 blur-3xl" />
       </div>
 
       {/* Locked Floating Centered Pill Header */}
@@ -295,14 +416,14 @@ export function DesktopMobileShell({
           </a>
           <span className="hidden sm:block w-1 h-1 rounded-full bg-[var(--ft-accent)] mr-1 shrink-0" aria-hidden="true" />
           <a
-            href="#landing-main"
+            href="#exchange"
             onClick={(e) => {
               e.preventDefault();
-              window.scrollTo({ top: 0, behavior: 'smooth' });
+              document.getElementById('exchange')?.scrollIntoView({ behavior: 'smooth' });
             }}
             className="hidden sm:inline-flex items-center h-7 font-mono-tech text-[11px] leading-none text-[var(--ft-fg-muted)] hover:text-[var(--ft-fg)] hover:bg-[var(--ft-accent-soft)] active:scale-95 transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)] rounded-full px-2.5"
           >
-            Mobile App
+            How it works
           </a>
           <a
             href="#features"
@@ -313,16 +434,6 @@ export function DesktopMobileShell({
             className="hidden sm:inline-flex items-center h-7 font-mono-tech text-[11px] leading-none text-[var(--ft-fg-muted)] hover:text-[var(--ft-fg)] hover:bg-[var(--ft-accent-soft)] active:scale-95 transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)] rounded-full px-2.5"
           >
             Features
-          </a>
-          <a
-            href="#how-it-works"
-            onClick={(e) => {
-              e.preventDefault();
-              document.getElementById('how-it-works')?.scrollIntoView({ behavior: 'smooth' });
-            }}
-            className="hidden sm:inline-flex items-center h-7 font-mono-tech text-[11px] leading-none text-[var(--ft-fg-muted)] hover:text-[var(--ft-fg)] hover:bg-[var(--ft-accent-soft)] active:scale-95 transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)] rounded-full px-2.5"
-          >
-            How it works
           </a>
         </nav>
       </header>
@@ -337,7 +448,7 @@ export function DesktopMobileShell({
             </div>
 
             <h1
-              className="animate-ft-rise font-display text-5xl sm:text-6xl leading-[1.02] tracking-tight bg-clip-text text-transparent"
+              className="animate-ft-rise font-display text-5xl sm:text-6xl leading-[1.02] tracking-tight bg-clip-text text-transparent pb-2"
               style={{
                 backgroundImage: 'linear-gradient(90deg, var(--ft-fg) 0%, var(--ft-fg-muted) 100%)',
                 animationDelay: '60ms',
@@ -346,7 +457,7 @@ export function DesktopMobileShell({
             >
               Meet someone.
               <br />
-              Share profiles.
+              Share profile.
               <br />
               Stay connected.
             </h1>
@@ -355,8 +466,10 @@ export function DesktopMobileShell({
               className="animate-ft-rise text-sm sm:text-base text-[var(--ft-fg-muted)] leading-relaxed max-w-lg"
               style={{ animationDelay: '120ms', textWrap: 'pretty' }}
             >
-              A mobile-first app built for connecting with people and sharing profiles face-to-face
-              over offline QR or Android NFC. Details unlock only after both sides share back.
+              Meeting someone is easy. Keeping them is the hard part  mistyped handles, lost
+              paper cards, and a week later you can&apos;t remember where you met. Connect turns
+              &ldquo;let&apos;s connect&rdquo; into a done deal: a phone-first profile exchange
+              built around the moment two people actually meet.
             </p>
 
             {/* Capability Pills */}
@@ -368,13 +481,16 @@ export function DesktopMobileShell({
                 <QrCode className="w-3.5 h-3.5 text-[var(--ft-accent)]" /> Mutual QR &amp; NFC
               </span>
               <span className="px-3 py-1.5 rounded-full bg-[var(--ft-surface)] border border-[var(--ft-line)] ring-1 ring-[var(--ft-line)] backdrop-blur-md inline-flex items-center gap-1.5">
-                <UserCheck className="w-3.5 h-3.5 text-[var(--ft-vermilion)]" /> Profile Cards
+                <UserCheck className="w-3.5 h-3.5 text-[var(--ft-vermilion)]" /> Profile Card
               </span>
               <span className="px-3 py-1.5 rounded-full bg-[var(--ft-surface)] border border-[var(--ft-line)] ring-1 ring-[var(--ft-line)] backdrop-blur-md inline-flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-[var(--ft-fg)]" /> Connections Vault
               </span>
               <span className="px-3 py-1.5 rounded-full bg-[var(--ft-surface)] border border-[var(--ft-line)] ring-1 ring-[var(--ft-line)] backdrop-blur-md inline-flex items-center gap-1.5">
-                <Network className="w-3.5 h-3.5 text-[var(--ft-accent)]" /> People Mindmap
+                <Network className="w-3.5 h-3.5 text-[var(--ft-accent)]" /> People Connect Map
+              </span>
+              <span className="px-3 py-1.5 rounded-full bg-[var(--ft-surface)] border border-[var(--ft-line)] ring-1 ring-[var(--ft-line)] backdrop-blur-md inline-flex items-center gap-1.5">
+                <CalendarDays className="w-3.5 h-3.5 text-[var(--ft-vermilion)]" /> Events
               </span>
             </div>
 
@@ -405,15 +521,15 @@ export function DesktopMobileShell({
             {/* Subtle scroll prompt */}
             <div className="animate-ft-rise pt-1" style={{ animationDelay: '260ms' }}>
               <a
-                href="#features"
+                href="#exchange"
                 onClick={(e) => {
                   e.preventDefault();
-                  document.getElementById('features')?.scrollIntoView({ behavior: 'smooth' });
+                  document.getElementById('exchange')?.scrollIntoView({ behavior: 'smooth' });
                 }}
                 className="inline-flex items-center gap-1.5 font-mono-tech text-[11px] text-[var(--ft-fg-muted)] hover:text-[var(--ft-accent)] transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)] rounded-md"
               >
                 <ArrowDown className="w-3.5 h-3.5" />
-                See what is inside
+                See how connecting works
               </a>
             </div>
           </div>
@@ -547,11 +663,14 @@ export function DesktopMobileShell({
           )}
         </section>
 
+        {/* FACE-TO-FACE EXCHANGE ANIMATION */}
+        <FaceToFaceStory />
+
         {/* FEATURES SECTION */}
-        <RevealSection id="features" className="py-12 sm:py-16 scroll-mt-24 space-y-8">
+        <RevealSection id="features" className="py-10 sm:py-16 scroll-mt-24 space-y-8">
           <div className="max-w-xl space-y-2">
             <p className="font-mono-tech text-xs uppercase tracking-[0.2em] text-[var(--ft-accent)]">
-              Built for real connections
+              What&apos;s inside
             </p>
             <h2
               className="font-display text-4xl sm:text-5xl leading-[1.06] tracking-tight"
@@ -582,59 +701,27 @@ export function DesktopMobileShell({
         </RevealSection>
 
         {/* TAGLINE REVEAL */}
-        <section className="py-8 sm:py-12">
+        <section>
           <TaglineReveal />
         </section>
 
-        {/* HOW IT WORKS */}
-        <RevealSection id="how-it-works" className="py-12 sm:py-16 scroll-mt-24 space-y-8">
-          <div className="max-w-xl space-y-2">
-            <p className="font-mono-tech text-xs uppercase tracking-[0.2em] text-[var(--ft-vermilion)]">
-              Three simple steps
-            </p>
-            <h2
-              className="font-display text-4xl sm:text-5xl leading-[1.06] tracking-tight"
-              style={{ textWrap: 'balance' }}
-            >
-              How connecting works
-            </h2>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-3">
-            {STEPS.map((step) => (
-              <div
-                key={step.num}
-                className="rounded-3xl bg-[var(--ft-surface)] backdrop-blur-lg backdrop-saturate-150 border border-[var(--ft-line)] ring-1 ring-[var(--ft-line)] shadow-[0_10px_28px_rgba(20,20,19,0.06)] p-6 space-y-3"
-              >
-                <span className="font-mono-tech text-xs text-[var(--ft-accent)] inline-flex items-center px-2.5 py-1 rounded-full bg-[var(--ft-surface-raised)] border border-[var(--ft-line)]">
-                  Step {step.num}
-                </span>
-                <h3 className="font-display text-2xl leading-tight">{step.title}</h3>
-                <p className="text-sm text-[var(--ft-fg-muted)] leading-relaxed" style={{ textWrap: 'pretty' }}>
-                  {step.detail}
-                </p>
-              </div>
-            ))}
-          </div>
-        </RevealSection>
-
         {/* FINAL CTA */}
-        <RevealSection className="py-12 sm:py-16">
+        <RevealSection className="py-10 sm:py-16">
           <div className="rounded-3xl bg-[var(--ft-surface)] backdrop-blur-xl backdrop-saturate-150 border border-[var(--ft-line)] ring-1 ring-[var(--ft-line)] shadow-[0_16px_38px_rgba(20,20,19,0.08)] p-6 sm:p-10 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
             <div className="space-y-2 max-w-lg">
               <div className="inline-flex items-center gap-1.5 font-mono-tech text-[11px] text-[var(--ft-accent)]">
                 <Smartphone className="w-3.5 h-3.5" />
-                <span>Built for mobile, ready anywhere</span>
+                <span>Ready when you are</span>
               </div>
               <h2
                 className="font-display text-3xl sm:text-4xl leading-tight"
                 style={{ textWrap: 'balance' }}
               >
-                One profile card for every person you meet
+                Walk into your next event ready
               </h2>
               <p className="text-sm text-[var(--ft-fg-muted)] leading-relaxed">
-                Export JSON backups anytime, let your card auto-adapt to your background palette
-                or stick with classic Paper, and install right to your Android home screen.
+                Build your profile card in a minute, add the events you&apos;re attending, and
+                you&apos;re set before the doors open.
               </p>
             </div>
 
@@ -676,13 +763,51 @@ export function DesktopMobileShell({
             </div>
           </div>
         </RevealSection>
+
+        {/* MORE FEATURES COMING */}
+        <div className="flex flex-col items-center text-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--ft-surface)] border border-[var(--ft-line)] ring-1 ring-[var(--ft-line)] backdrop-blur-md px-3 py-1 font-mono-tech text-[10px] uppercase tracking-[0.16em] text-[var(--ft-accent)]">
+            <Rocket className="w-3.5 h-3.5" /> More features coming
+          </span>
+          <p className="font-display text-2xl sm:text-3xl tracking-tight">
+            Stay connected with
+          </p>
+        </div>
       </main>
 
-      <footer className="relative z-10 w-full max-w-5xl mx-auto px-5 sm:px-8 pb-8 pt-2 flex flex-col sm:flex-row items-center justify-between gap-2 text-[var(--ft-fg-muted)]">
-        <span className="font-mono-tech text-[11px]">
-          CONNECT · Mobile-first mutual profile sharing
-        </span>
-        <span className="font-mono-tech text-xs tracking-wider">by rit :)</span>
+      <footer
+        ref={footerRef}
+        className="relative z-10 w-full pb-5 pt-0 text-[var(--ft-fg-muted)]"
+      >
+        <div
+          ref={wordmarkWrapRef}
+          className="ft-wordmark-wrap -mt-2 sm:-mt-3 select-none"
+          aria-hidden="true"
+        >
+          <div ref={wordmarkRef} className="ft-wordmark">
+            connect
+          </div>
+        </div>
+        <div className="mx-auto mt-2 flex w-full max-w-5xl items-center justify-between gap-x-4 px-5 sm:mt-3 sm:px-8">
+          <a
+            href="https://github.com/riteshgharat/connect"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open source on GitHub"
+            title="Open source on GitHub"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--ft-fg-muted)] hover:text-[var(--ft-accent)] transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)]"
+          >
+            <Github className="w-4 h-4" aria-hidden="true" />
+          </a>
+          <a
+            href="https://riteshgharat.me"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-mono-tech text-[11px] sm:text-xs tracking-wider text-[var(--ft-fg-muted)] hover:text-[var(--ft-accent)] transition-colors duration-200 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ft-accent)]"
+          >
+            by rit :)
+          </a>
+        </div>
       </footer>
     </div>
   );

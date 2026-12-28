@@ -6,7 +6,7 @@ import { buildDropUrl, encodeDropPayload, generateHandshakeId } from '../lib/val
 import { usePendulumPhysics } from '../lib/usePendulumPhysics';
 import { usePwaInstall } from '../lib/usePwaInstall';
 import { useWakeLock } from '../lib/useWakeLock';
-import { vibrateNfcDone } from '../lib/haptics';
+import { vibrateTap } from '../lib/haptics';
 import { TicketButton } from './ui/TicketButton';
 import { LanyardBackHook, LanyardFrontClasp, LanyardRibbon } from './LanyardStrap';
 
@@ -20,7 +20,9 @@ interface FieldTicketPassProps {
   showStrap: boolean;
   strapColor?: string;
   nfcSupported: boolean;
+  handshakeNonce?: number;
   onScanQr: () => void;
+  onOpenNfc: (shareUrl: string) => void;
   onOpenEvents: () => void;
   onEditProfile: () => void;
 }
@@ -33,18 +35,21 @@ export function FieldTicketPass({
   showStrap,
   strapColor,
   nfcSupported,
+  handshakeNonce = 0,
   onScanQr,
+  onOpenNfc,
   onEditProfile,
 }: FieldTicketPassProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-  const [handshakeId] = useState(() => generateHandshakeId());
+  const handshakeId = useMemo(() => generateHandshakeId(), [handshakeNonce]);
   const { assemblyRef, cardRef, backHookRef, onPointerMove, onPointerLeave, flick } =
     usePendulumPhysics(enableTilt);
   const { canInstall, promptInstall } = usePwaInstall();
-  const [nfcStatus, setNfcStatus] = useState<string | null>(null);
 
   useWakeLock(true);
 
+  // Single unified payload for both QR and NFC so both share the exact same profile card
+  // (using deterministic eventHash + short title to keep QR crisp and NFC fast).
   const shareUrl = useMemo(() => {
     const token = encodeDropPayload(
       profile,
@@ -53,12 +58,13 @@ export function FieldTicketPass({
         ? {
             id: activeEvent.id,
             title: activeEvent.title,
-            desc: activeEvent.description,
-            v: activeEvent.venue,
-            tags: activeEvent.tags,
+            eventHash: activeEvent.eventHash,
+            startAt: activeEvent.startAt,
+            url: activeEvent.eventUrl ?? activeEvent.lumaUrl,
           }
         : undefined,
-      { hs: handshakeId }
+      { hs: handshakeId },
+      { compact: true }
     );
     return buildDropUrl(token);
   }, [profile, sessionId, activeEvent, handshakeId]);
@@ -66,8 +72,9 @@ export function FieldTicketPass({
   useEffect(() => {
     let cancelled = false;
     QRCode.toDataURL(shareUrl, {
-      width: 240,
-      margin: 1,
+      scale: 6,
+      margin: 2,
+      errorCorrectionLevel: 'M',
       color: { dark: '#141413', light: '#FFFFFF' },
     })
       .then((url) => {
@@ -79,19 +86,9 @@ export function FieldTicketPass({
     };
   }, [shareUrl]);
 
-  const handleNfcTap = async () => {
-    try {
-      // @ts-expect-error Web NFC NDEFReader is experimental Android Chrome API
-      const ndef = new window.NDEFReader();
-      setNfcStatus('Hold phones together to tap...');
-      await ndef.write({ records: [{ recordType: 'url', data: shareUrl }] });
-      vibrateNfcDone();
-      setNfcStatus('Card sent via NFC!');
-      setTimeout(() => setNfcStatus(null), 2500);
-    } catch {
-      setNfcStatus('NFC unavailable or cancelled — use QR.');
-      setTimeout(() => setNfcStatus(null), 2500);
-    }
+  const handleNfcTap = () => {
+    vibrateTap();
+    onOpenNfc(shareUrl);
   };
 
   return (
@@ -156,7 +153,10 @@ export function FieldTicketPass({
                 <div className="w-16" />
                 <button
                   type="button"
-                  onClick={onEditProfile}
+                  onClick={() => {
+                    vibrateTap();
+                    onEditProfile();
+                  }}
                   aria-label="Edit your profile"
                   className="p-1.5 rounded-full hover:bg-black/5 transition"
                 >
@@ -255,10 +255,19 @@ export function FieldTicketPass({
                     borderColor: 'var(--ft-card-border)',
                     color: 'var(--ft-card-fg)',
                   }}
-                  className="h-11 rounded-xl border font-medium text-sm flex items-center justify-center gap-1.5 hover:opacity-90 transition"
+                  className="h-11 rounded-xl border font-medium text-xs flex items-center justify-center gap-1.5 hover:opacity-90 transition"
                 >
-                  <Nfc style={{ color: 'var(--ft-card-accent)' }} className="w-4 h-4" />
-                  Tap NFC
+                  <Nfc style={{ color: 'var(--ft-card-accent)' }} className="w-4 h-4 shrink-0" />
+                  <span>Tap NFC</span>
+                  <span
+                    style={{
+                      backgroundColor: 'var(--ft-accent-soft)',
+                      color: 'var(--ft-card-accent)',
+                    }}
+                    className="px-1.5 py-0.5 rounded font-mono-tech text-[8px] font-semibold uppercase leading-none"
+                  >
+                    Beta
+                  </span>
                 </button>
               )}
               <TicketButton
@@ -271,12 +280,6 @@ export function FieldTicketPass({
                 Scan QR
               </TicketButton>
             </div>
-
-            {nfcStatus && (
-              <p style={{ color: 'var(--ft-card-accent)' }} className="text-center font-mono-tech text-[11px]">
-                {nfcStatus}
-              </p>
-            )}
 
             {canInstall && (
               <TicketButton

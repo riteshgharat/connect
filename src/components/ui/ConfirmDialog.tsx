@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+import { SheetGrabber, useExpandableSheet } from './ExpandableSheet';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -20,6 +21,7 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
+  const drag = useExpandableSheet({ open, onClose: onCancel });
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -33,23 +35,29 @@ export function ConfirmDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-ft-backdrop"
       onClick={onCancel}
     >
       <div
+        ref={drag.sheetRef}
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"
         aria-describedby="confirm-dialog-desc"
         onClick={(e) => e.stopPropagation()}
         style={{
+          ...drag.panelStyle,
           backgroundColor: 'var(--ft-sheet-bg)',
           color: 'var(--ft-fg)',
           borderColor: 'var(--ft-line)',
         }}
-        className="liquid-sheet w-full max-w-xs rounded-3xl border shadow-2xl p-5 space-y-4"
+        className="liquid-sheet relative w-full sm:max-w-xs rounded-t-3xl sm:rounded-3xl border shadow-2xl px-5 pb-5 pt-6 space-y-4 animate-ft-sheet-up"
       >
-        <div className="flex items-start justify-between gap-2">
+        <SheetGrabber drag={drag} />
+        <div
+          {...drag.grabberProps}
+          className="flex items-start justify-between gap-2 touch-none select-none"
+        >
           <div className="flex items-center gap-2.5">
             <span className="w-9 h-9 rounded-2xl bg-[#E14B32]/15 text-[#E14B32] flex items-center justify-center shrink-0">
               <AlertTriangle className="w-4.5 h-4.5" />

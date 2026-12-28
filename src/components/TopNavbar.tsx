@@ -1,6 +1,7 @@
 import { ArrowDownToLine, Bell, Palette } from 'lucide-react';
 import { KineticText } from './KineticText';
 import type { NavbarLetterEffect } from '../lib/prefs';
+import { vibrateTap } from '../lib/haptics';
 
 interface TopNavbarProps {
   activeEventTitle: string;
@@ -10,6 +11,7 @@ interface TopNavbarProps {
   isSetup?: boolean;
   showDesignButton?: boolean;
   updateAvailable?: boolean;
+  updating?: boolean;
   onApplyUpdate?: () => void;
   onOpenEvents: () => void;
   onOpenNotifications: () => void;
@@ -24,6 +26,7 @@ export function TopNavbar({
   isSetup = false,
   showDesignButton = true,
   updateAvailable = false,
+  updating = false,
   onApplyUpdate,
   onOpenNotifications,
   onOpenCustomize,
@@ -50,19 +53,28 @@ export function TopNavbar({
               {updateAvailable && onApplyUpdate && (
                 <button
                   type="button"
-                  onClick={onApplyUpdate}
+                  disabled={updating}
+                  onClick={() => {
+                    vibrateTap();
+                    onApplyUpdate?.();
+                  }}
                   aria-label="Download update"
-                  title="Download update & reload"
-                  className="relative p-2 rounded-full transition hover:bg-black/5"
+                  title={updating ? 'Applying update…' : 'Download update & reload'}
+                  className="relative p-2 rounded-full transition hover:bg-black/5 disabled:opacity-60"
                 >
-                  <ArrowDownToLine className="w-4.5 h-4.5" />
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E14B32]" />
+                  <ArrowDownToLine className={`w-4.5 h-4.5 ${updating ? 'animate-pulse' : ''}`} />
+                  {!updating && (
+                    <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#E14B32]" />
+                  )}
                 </button>
               )}
 
               <button
                 type="button"
-                onClick={onOpenNotifications}
+                onClick={() => {
+                  vibrateTap();
+                  onOpenNotifications();
+                }}
                 aria-label="Notifications"
                 className="relative p-2 rounded-full transition hover:bg-black/5"
               >
@@ -75,7 +87,10 @@ export function TopNavbar({
               {showDesignButton && (
                 <button
                   type="button"
-                  onClick={onOpenCustomize}
+                  onClick={() => {
+                    vibrateTap();
+                    onOpenCustomize();
+                  }}
                   aria-label="Customize card and backgrounds"
                   className="p-2 rounded-full transition hover:bg-black/5"
                 >
